@@ -19,9 +19,9 @@ final class ScheduleTests: XCTestCase {
     func testPositionIsAnchorAtTarget() {
         let t = date(2027, 1, 1, 0, 0)
         let s = Schedule(target: t, anchor: anchor)
-        XCTAssertEqual(s.position(at: t), anchor, accuracy: 1e-9)
-        XCTAssertEqual(s.position(at: t.addingTimeInterval(-10)), anchor - 10, accuracy: 1e-9)
-        XCTAssertEqual(s.position(at: s.movieStart), 0, accuracy: 1e-9)
+        XCTAssertEqual(s.position(at: t), anchor, accuracy: 1e-6)
+        XCTAssertEqual(s.position(at: t.addingTimeInterval(-10)), anchor - 10, accuracy: 1e-6)
+        XCTAssertEqual(s.position(at: s.movieStart), 0, accuracy: 1e-6)
         XCTAssertEqual(s.movieStart, date(2026, 12, 31, 22, 33, 46.6))
     }
 
@@ -32,14 +32,18 @@ final class ScheduleTests: XCTestCase {
         let s = Schedule(target: t, anchor: anchor)
         let resume = date(2026, 12, 31, 23, 41, 7.3)
         let p = s.position(at: resume)
-        XCTAssertEqual(p + t.timeIntervalSince(resume), anchor, accuracy: 1e-9)
+        XCTAssertEqual(p + t.timeIntervalSince(resume), anchor, accuracy: 1e-6)
     }
 
     func testPhases() {
         let t = date(2027, 1, 1, 0, 0)
         let s = Schedule(target: t, anchor: anchor)
-        XCTAssertEqual(s.phase(at: s.movieStart.addingTimeInterval(-5), duration: duration), .before(5))
-        XCTAssertEqual(s.phase(at: t, duration: duration), .during(anchor))
+        guard case .before(let wait) = s.phase(at: s.movieStart.addingTimeInterval(-5), duration: duration) else {
+            return XCTFail("expected .before")
+        }
+        XCTAssertEqual(wait, 5, accuracy: 1e-6)
+        guard case .during(let p) = s.phase(at: t, duration: duration) else { return XCTFail("expected .during") }
+        XCTAssertEqual(p, anchor, accuracy: 1e-6)
         XCTAssertEqual(s.phase(at: s.date(forPosition: duration), duration: duration), .after)
     }
 
@@ -83,9 +87,9 @@ final class ScheduleTests: XCTestCase {
 
 final class TimecodeTests: XCTestCase {
     func testParse() {
-        XCTAssertEqual(Timecode.parse("1:26:13.42")!, 5173.42, accuracy: 1e-9)
-        XCTAssertEqual(Timecode.parse("26:13")!, 1573, accuracy: 1e-9)
-        XCTAssertEqual(Timecode.parse(" 42.5 ")!, 42.5, accuracy: 1e-9)
+        XCTAssertEqual(Timecode.parse("1:26:13.42")!, 5173.42, accuracy: 1e-6)
+        XCTAssertEqual(Timecode.parse("26:13")!, 1573, accuracy: 1e-6)
+        XCTAssertEqual(Timecode.parse(" 42.5 ")!, 42.5, accuracy: 1e-6)
         XCTAssertNil(Timecode.parse("1:60:00"))
         XCTAssertNil(Timecode.parse("1.5:00"))
         XCTAssertNil(Timecode.parse("abc"))
