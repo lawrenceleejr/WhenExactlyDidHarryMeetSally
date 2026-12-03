@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Midnight Sync</title>
+<style>
+  :root { --ink:#1b1b1b; --soft:#6b6b6b; --faint:#d4d4d4; --accent:#a0302a; --bg:#fffff8; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --ink:#ececec; --soft:#9a9a9a; --faint:#3a3a3a; --accent:#e0776e; --bg:#151515; }
+  }
+  :root[data-theme="dark"] { --ink:#ececec; --soft:#9a9a9a; --faint:#3a3a3a; --accent:#e0776e; --bg:#151515; }
+  html { background: var(--bg); }
+  body { margin: 0 auto; max-width: 40rem; padding: 1.5rem 16px 3rem; color: var(--ink); background: var(--bg);
+         font: 18px/1.45 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
+  h1 { font-weight: normal; font-style: italic; font-size: 1.35rem; margin: 0 0 1.5rem; }
+  .big { font: 300 clamp(3rem, 16vw, 6rem)/1 ui-monospace, "SF Mono", Menlo, monospace;
+         font-variant-numeric: tabular-nums; letter-spacing: -0.02em; margin: 0.25rem 0 0.25rem; }
+  .label { color: var(--soft); font-size: 0.9rem; }
+  table { border-collapse: collapse; margin: 1.25rem 0; font-variant-numeric: tabular-nums; }
+  td { padding: 0.1rem 1.25rem 0.1rem 0; vertical-align: baseline; }
+  td:first-child { color: var(--soft); }
+  td.num { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  svg { width: 100%; height: auto; display: block; margin: 1rem 0 0.5rem; overflow: visible; }
+  svg text { font: 12px ui-monospace, "SF Mono", Menlo, monospace; fill: var(--soft); }
+  .controls { margin-top: 2rem; display: grid; grid-template-columns: max-content 1fr; gap: 0.6rem 1rem; align-items: baseline; }
+  input { font: 1rem ui-monospace, "SF Mono", Menlo, monospace; color: var(--ink); background: transparent;
+          border: 0; border-bottom: 1px solid var(--faint); padding: 0.15rem 0; width: 9rem; }
+  input:focus { outline: none; border-bottom-color: var(--ink); }
+  .note { color: var(--soft); font-size: 0.85rem; margin-top: 2rem; }
+  .warn { color: var(--accent); }
+</style>
+</head>
+<body>
+<h1>When Harry Met Sally… / midnight sync</h1>
+
+<div class="label" id="stateLabel">the movie should read</div>
+<div class="big" id="should">—</div>
+<div class="label" id="sub"></div>
+
+<svg id="line" viewBox="0 0 600 54" role="img" aria-label="Timeline from movie start through the countdown to the end"></svg>
+
+<table>
+  <tr><td>press play at</td><td class="num" id="start">—</td></tr>
+  <tr><td>countdown at</td><td class="num" id="target">—</td></tr>
+  <tr><td>now</td><td class="num" id="now">—</td></tr>
+</table>
+
+<div class="controls">
+  <label for="anchor">anchor</label><input id="anchor" value="1:26:00.00" inputmode="decimal" autocomplete="off">
+  <label for="tod">countdown at</label><input id="tod" value="00:00:00" inputmode="decimal" autocomplete="off">
+  <label for="dur">movie length</label><input id="dur" value="1:35:41" inputmode="decimal" autocomplete="off">
+</div>
+
+<p class="note">Anchor = timecode in your copy where the crowd shouts “Happy New Year!”.
+After a pause, scrub the Apple TV to the big number above and press play.
+Settings are kept in the link (bookmark it) and on this device.</p>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const parse = t => {
+    const parts = String(t).trim().split(":");
+    if (parts.length < 1 || parts.length > 3 || parts.some(p => p === "" || isNaN(+p) || +p < 0)) return null;
+    return parts.reduce((acc, p) => acc * 60 + +p, 0);
+  };
+  const fmt = (s, dec = 0) => {
+    const neg = s < 0; s = Math.abs(s);
+    const k = Math.pow(10, dec); s = Math.round(s * k) / k;
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s - h * 3600 - m * 60;
+    const ss = sec.toFixed(dec).padStart(dec ? 3 + dec : 2, "0");
+    return (neg ? "−" : "") + (h ? `${h}:${String(m).padStart(2, "0")}:` : `${m}:`) + ss;
+  };
+  const clock = d => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+  // Restore from URL hash, then local storage.
+  const fields = ["anchor", "tod", "dur"];
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem("midnight-sync") || "{}"); } catch (e) {}
+  const hash = new URLSearchParams(location.hash.slice(1));
+  for (const f of fields) {
+    const v = hash.get(f) ?? saved[f];
+    if (v) $(f).value = v;
+  }
+  const persist = () => {
+    const o = Object.fromEntries(fields.map(f => [f, $(f).value]));
+    try { localStorage.setItem("midnight-sync", JSON.stringify(o)); } catch (e) {}
+    history.replaceState(null, "", "#" + new URLSearchParams(o));
+  };
+  fields.forEach(f => $(f).addEventListener("input", persist));
+
+  // Next occurrence of a time of day, keeping one that just passed while the movie is still running.
+  const targetFor = (now, tod, tail) => {
+    const d = new Date(now); d.setHours(0, 0, 0, 0);
+    const t = new Date(d.getTime() + tod * 1000);
+    if (now < t.getTime() + tail * 1000) return t;
+    t.setDate(t.getDate() + 1);
+    return t;
+  };
+
+  const svg = $("line");
+  const W = 600, L = 8, R = 592, Y = 26;
+  const draw = (dur, anchor, pos) => {
+    const x = v => L + (R - L) * Math.min(Math.max(v / dur, 0), 1);
+    const ax = x(anchor), nx = x(pos);
+    const inside = pos >= 0 && pos <= dur;
+    svg.innerHTML = `
+      <line x1="${L}" x2="${R}" y1="${Y}" y2="${Y}" stroke="var(--faint)" stroke-width="1"/>
+      ${inside ? `<line x1="${L}" x2="${nx}" y1="${Y}" y2="${Y}" stroke="var(--ink)" stroke-width="1.5"/>` : ""}
+      <line x1="${ax}" x2="${ax}" y1="${Y - 7}" y2="${Y + 7}" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="${ax}" y="${Y - 11}" text-anchor="end" style="fill:var(--accent)">countdown ${fmt(anchor)}</text>
+      ${inside ? `<circle cx="${nx}" cy="${Y}" r="3" fill="var(--ink)"/>` : ""}
+      <text x="${L}" y="${Y + 20}">0:00</text>
+      <text x="${R}" y="${Y + 20}" text-anchor="end">${fmt(dur)}</text>`;
+  };
+
+  const tick = () => {
+    const anchor = parse($("anchor").value), tod = parse($("tod").value), dur = parse($("dur").value);
+    const ok = anchor != null && tod != null && tod < 86400 && dur != null && dur > anchor;
+    fields.forEach(f => $(f).classList.toggle("warn", parse($(f).value) == null));
+    const now = new Date();
+    $("now").textContent = clock(now);
+    if (!ok) { $("should").textContent = "—"; $("sub").textContent = "check the fields below"; return; }
+
+    const target = targetFor(now.getTime(), tod, dur - anchor);
+    const start = new Date(target.getTime() - anchor * 1000);
+    const pos = anchor - (target - now) / 1000;
+
+    $("start").textContent = clock(start);
+    $("target").textContent = target.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+    if (pos < 0) {
+      $("stateLabel").textContent = "press play in";
+      $("should").textContent = fmt(-pos);
+      $("sub").textContent = `at ${clock(start)}, from 0:00`;
+    } else if (pos > dur) {
+      $("stateLabel").textContent = "the movie is over";
+      $("should").textContent = "—";
+      $("sub").textContent = "";
+    } else {
+      $("stateLabel").textContent = "the movie should read";
+      $("should").textContent = fmt(pos);
+      const left = (target - now) / 1000;
+      $("sub").textContent = left >= 0 ? `countdown in ${fmt(left)}` : `countdown was ${fmt(-left)} ago`;
+    }
+    draw(dur, anchor, pos);
+  };
+  tick();
+  setInterval(tick, 200);
+})();
+</script>
+</body>
+</html>
