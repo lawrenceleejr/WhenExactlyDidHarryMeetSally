@@ -135,9 +135,18 @@ behaves the same way.
 ### 4.5 Getting it onto the Apple TV
 - Xcode on a Mac. Pair the Apple TV under *Settings › Remotes and Devices ›
   Remote App and Devices*, then build and run over Wi-Fi.
-- A free Apple ID signature expires after **7 days**, so install it after
-  ~Dec 26. A paid developer account ($99/yr) lasts a year. Check the free
-  tvOS limit early.
+- **No paid developer account is needed.** Xcode's free "Personal Team"
+  signing works with any ordinary Apple ID: *Xcode › Settings › Accounts ›
+  +*. The Apple ID used for signing doesn't have to be the one signed in on
+  the Apple TV. A school or work (Managed) Apple ID usually can't be used
+  for this, so use a personal one.
+- A free-signed app expires after **7 days**, so do the final install on
+  ~Dec 27. Re-installing from Xcode resets the clock. Free accounts also
+  have small limits on app IDs and devices, which is plenty for one app.
+- **Do a test install in week 1.** If free signing to the Apple TV is
+  refused, change plan:
+  - Option C (use the Mac as the pyatv helper), or
+  - Option B (LG webOS, which needs no Apple signing).
 - A multi-GB install over Wi-Fi is slow. Do a full trial install well
   before the party.
 
