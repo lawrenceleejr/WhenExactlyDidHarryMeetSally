@@ -122,7 +122,7 @@ run's movie would have ended.
 
 The app checks the TV's clock against internet time from `time.akamai.com`,
 or `cloudflare.com` as a fallback. It corrects the clock only when the error
-is bigger than the measurement's own uncertainty. The status readout shows
+is more than twice the measurement's uncertainty, so correcting can't make it worse. The status readout shows
 the result.
 
 **Developer Mode expires.** Recent TVs allow ~1000 hours and older ones 50
