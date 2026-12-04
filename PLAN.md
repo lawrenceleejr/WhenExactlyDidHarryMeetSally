@@ -6,6 +6,18 @@ time**, or any other target time for testing. Pressing pause and then play
 should resume **where the movie should be right now**, so it still lands on
 midnight. Ideally only the Apple TV or the LG TV is involved.
 
+> **Decisions (Dec 4):**
+> - **Option B, the LG webOS app** (`lgtv/`), using our own movie file.
+> - The crowd's "Happy New Year!" hits midnight.
+> - Play always jumps ahead after a pause.
+> - No computer at the party. The Mac is used once, to install.
+> - LG web apps can't read USB drives, so the movie is packaged inside the
+>   app. The first test is whether a full-size package installs.
+> - The Apple TV app (`MidnightPlayer/`) stays as a fallback. CI builds it
+>   with Xcode.
+>
+> Setup steps are in [README.md](README.md).
+
 ---
 
 ## 1. Core idea: the movie position depends only on the clock

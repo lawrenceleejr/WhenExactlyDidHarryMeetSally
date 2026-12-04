@@ -1,0 +1,452 @@
+/*
+ * Midnight Player for LG webOS.
+ *
+ * Every event — launch, play after pause, returning to the app, a changed
+ * setting — is handled the same way: seek to where the movie SHOULD be a
+ * moment from now, wait for that moment, press play. A once-a-second drift
+ * check then trims any error with a pitch-preserving ±5 % speed nudge.
+ *
+ * Remote:  OK / ▶❚❚  pause, or resume (jumping ahead to stay on time)
+ *          ▲ / BLUE  status readout          ▼ / RED  settings
+ *          BACK      close readout/settings (never exits by accident)
+ */
+(function () {
+  'use strict';
+  var C = window.MidnightCore;
+
+  var KEY = {
+    ok: [13], back: [461, 27], toggle: [179, 32, 10252], play: [415], pause: [19],
+    up: [38], down: [40], left: [37], right: [39], red: [403], blue: [406]
+  };
+  function is(k, list) { return list.indexOf(k) >= 0; }
+  function $(id) { return document.getElementById(id); }
+
+  // ── Setup ───────────────────────────────────────────────────────────────
+  var params = {};
+  location.search.replace(/^\?/, '').split('&').forEach(function (kv) {
+    if (!kv) return;
+    var i = kv.indexOf('=');
+    params[decodeURIComponent(i < 0 ? kv : kv.slice(0, i))] = i < 0 ? '' : decodeURIComponent(kv.slice(i + 1));
+  });
+
+  var storage;
+  try { storage = window.localStorage; storage.getItem('x'); } catch (e) {
+    var mem = {};
+    storage = { getItem: function (k) { return k in mem ? mem[k] : null; },
+                setItem: function (k, v) { mem[k] = String(v); }, removeItem: function (k) { delete mem[k]; } };
+  }
+  var settings = new C.Settings(storage);
+  if (params.anchor) { var pa = C.parseTimecode(params.anchor); if (pa !== null) settings.setAnchor(pa); }
+
+  var video = $('movie'), keepawake = $('keepawake');
+  var cardTitle = $('cardTitle'), cardSub = $('cardSub'), cardNote = $('cardNote'), card = $('card');
+  var pauseEl = $('pause'), statusEl = $('status');
+  var menuEl = $('menu'), menuInfo = $('menuInfo'), menuList = $('menuItems'), anchorInput = $('anchorInput');
+
+  var state = 'loading', failMessage = '';
+  var ready = false, duration = 0;
+  var generation = 0;            // bumped on every pause/seek; stale callbacks check it
+  var pausedAt = null, startingSince = 0, lastToggle = 0, lastDriftCheck = 0;
+  var lastDrift = null, nudging = false;
+  var overlay = false, menuOpen = false, menuIndex = 0, editingAnchor = false;
+  var rehearsalTod = 21 * 3600;
+  var clock = { sample: null, status: 'pending', source: '' };
+
+  /** Wall clock, optionally corrected against internet time. */
+  function now() {
+    var s = clock.sample;
+    return Date.now() + (s && settings.clockCorrection() && C.shouldApply(s) ? s.offset : 0);
+  }
+  function schedule(t) { return settings.schedule(t === undefined ? now() : t, duration); }
+
+  // ── Loading ─────────────────────────────────────────────────────────────
+  video.addEventListener('loadedmetadata', function () {
+    duration = video.duration;
+    if (!isFinite(duration) || duration <= 0) return fail('The movie has no usable length.');
+    if (params.testIn) settings.setCustomTarget(now() + parseFloat(params.testIn) * 1000);
+    ready = true;
+    evaluate();
+  });
+  video.addEventListener('error', function () {
+    if (ready) return;   // errors after load are handled by the drift/stall logic
+    fail('Couldn’t load ' + (params.src || 'movie/movie.mp4') +
+         (video.error ? ' (error ' + video.error.code + ')' : '') +
+         '.\nPut movie.mp4 in lgtv/movie/ and repackage the app.');
+  });
+  video.addEventListener('ended', function () { generation++; setState('finished'); });
+  video.src = params.src || 'movie/movie.mp4';
+  video.load();
+
+  function fail(msg) { failMessage = msg; generation++; setState('failed'); }
+
+  // ── Timing ──────────────────────────────────────────────────────────────
+  function evaluate() {
+    if (!ready) return;
+    var t = now();
+    var ph = C.phase(schedule(t), t, duration);
+    if (ph.kind === 'before' && ph.wait > 2.5) {
+      generation++; video.pause(); pausedAt = null; setState('waiting');
+    } else if (ph.kind === 'after') {
+      generation++; video.pause(); setState('finished');
+    } else {
+      syncStart(0.5);
+    }
+  }
+
+  /** Seek to where we should be `lead` s from now, then press play at that instant. */
+  function syncStart(lead) {
+    generation++;
+    var gen = generation;
+    nudging = false;
+    video.pause();
+    video.playbackRate = 1;
+
+    var t = now(), s = schedule(t);
+    var startAt = Math.max(t + lead * 1000, C.movieStart(s));
+    if (startAt - t > 3000) { setState('waiting'); return; }   // tick() calls back nearer the time
+    var pos = C.position(s, startAt);
+    if (pos >= duration) { setState('finished'); return; }
+
+    setState('starting');
+    startingSince = Date.now();
+    var onSeeked = function () {
+      video.removeEventListener('seeked', onSeeked);
+      if (gen !== generation) return;
+      var remaining = startAt - now();
+      if (remaining < 15) {                 // seek was slower than our lead: retry with more
+        if (lead < 8) syncStart(lead * 2); else startPlayback(gen);
+        return;
+      }
+      setTimeout(function () { startPlayback(gen); }, remaining);
+    };
+    video.addEventListener('seeked', onSeeked);
+    video.currentTime = pos;
+  }
+
+  function startPlayback(gen) {
+    if (gen !== generation) return;
+    var p = video.play();
+    if (p && p.catch) p.catch(function (e) {
+      if (gen === generation && e && e.name !== 'AbortError') fail('Playback was blocked: ' + e.message);
+    });
+    pausedAt = null;
+    lastDriftCheck = Date.now();
+    setState('playing');
+  }
+
+  function checkDrift() {
+    if (video.paused || video.seeking || video.readyState < 3) return;
+    var t = now();
+    var drift = video.currentTime - C.position(schedule(t), t);
+    lastDrift = drift;
+    var c = C.correction(drift);
+    if (c.kind === 'none') {
+      if (nudging) { video.playbackRate = 1; nudging = false; }
+    } else if (c.kind === 'nudge') {
+      if (video.playbackRate !== c.rate) video.playbackRate = c.rate;
+      nudging = true;
+    } else {
+      syncStart(0.5);
+    }
+  }
+
+  function tick() {
+    var t = now();
+    if (state === 'waiting') {
+      var ph = C.phase(schedule(t), t, duration);
+      if (!(ph.kind === 'before' && ph.wait > 2.5)) evaluate();
+    } else if (state === 'starting') {
+      if (Date.now() - startingSince > 12000) syncStart(0.5);     // watchdog
+    } else if (state === 'playing') {
+      if (Date.now() - lastDriftCheck >= 1000) { lastDriftCheck = Date.now(); checkDrift(); }
+    }
+    render(t);
+  }
+  setInterval(tick, 100);
+
+  function setState(s) {
+    state = s;
+    // Keep the screensaver away whenever the movie itself isn't playing.
+    var idle = s === 'waiting' || s === 'paused' || s === 'finished' || s === 'loading';
+    if (idle) { var p = keepawake.play(); if (p && p.catch) p.catch(function () {}); }
+    else keepawake.pause();
+    render();
+  }
+
+  // Coming back to the app (webOS relaunch or visibility): resync unless deliberately paused.
+  function resume() { if (state !== 'paused' && state !== 'failed') evaluate(); }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) resume(); });
+  document.addEventListener('webOSRelaunch', resume);
+
+  // ── Controls ────────────────────────────────────────────────────────────
+  function togglePlayPause() {
+    var t = Date.now();
+    if (t - lastToggle < 350) return;     // OK can arrive as both keydown and click
+    lastToggle = t;
+    if (state === 'playing' || state === 'starting') {
+      generation++;
+      video.pause();
+      video.playbackRate = 1;
+      nudging = false;
+      pausedAt = Date.now();
+      setState('paused');
+    } else if (state === 'paused') {
+      evaluate();                          // jump to where the movie should be now
+    }
+  }
+
+  document.addEventListener('keydown', function (e) {
+    var k = e.keyCode;
+    if (editingAnchor) {
+      if (is(k, KEY.ok)) { commitAnchor(); e.preventDefault(); }
+      else if (is(k, KEY.back)) { cancelAnchor(); e.preventDefault(); }
+      return;                              // let the text field have everything else
+    }
+    if (menuOpen) { menuKey(k); e.preventDefault(); return; }
+
+    if (is(k, KEY.ok) || is(k, KEY.toggle)) togglePlayPause();
+    else if (is(k, KEY.play)) { if (state === 'paused') togglePlayPause(); }
+    else if (is(k, KEY.pause)) { if (state === 'playing' || state === 'starting') togglePlayPause(); }
+    else if (is(k, KEY.up) || is(k, KEY.blue)) { overlay = !overlay; render(); }
+    else if (is(k, KEY.down) || is(k, KEY.red)) openMenu();
+    else if (is(k, KEY.back)) { overlay = false; render(); }
+    else return;
+    e.preventDefault();
+  });
+
+  // Magic Remote pointer: a click on the picture toggles play/pause; clicks in the menu pick items.
+  document.addEventListener('click', function (e) {
+    if (menuOpen) {
+      var li = e.target.closest ? e.target.closest('li') : null;
+      if (li && li.getAttribute('data-i') !== null) { menuIndex = +li.getAttribute('data-i'); activate(); }
+      else if (!menuEl.contains(e.target)) closeMenu();
+      return;
+    }
+    togglePlayPause();
+  });
+
+  // ── Settings menu ──────────────────────────────────────────────────────
+  function items() {
+    var list = [];
+    [1, 3, 10].forEach(function (m) {
+      list.push({ label: 'Test: countdown in ' + m + ' min', act: function () {
+        settings.setCustomTarget(now() + m * 60000); closeMenu(); targetChanged();
+      } });
+    });
+    list.push({ label: 'Rehearsal: countdown at', value: tod(rehearsalTod) + '  ◀▶',
+      left: function () { rehearsalTod = (rehearsalTod + 86400 - 900) % 86400; },
+      right: function () { rehearsalTod = (rehearsalTod + 900) % 86400; },
+      act: function () {
+        settings.setCustomTarget(C.nextOccurrence(rehearsalTod, now(), settings.anchor(), duration));
+        closeMenu(); targetChanged();
+      } });
+    if (settings.customTarget() !== null) {
+      list.push({ label: 'Back to midnight', act: function () {
+        settings.setCustomTarget(null); closeMenu(); targetChanged();
+      } });
+    }
+    list.push({ label: 'Anchor (OK to type it)', value: C.formatTimecode(settings.anchor(), 2) + '  ◀▶',
+      left: function () { adjustAnchor(-0.1); }, right: function () { adjustAnchor(0.1); },
+      act: editAnchor });
+    list.push({ label: 'Correct TV clock from internet time', value: settings.clockCorrection() ? 'on' : 'off',
+      act: function () { settings.setClockCorrection(!settings.clockCorrection()); } });
+    list.push({ label: 'Re-check clock', act: function () { checkClock(); overlay = true; closeMenu(); } });
+    list.push({ label: 'Close', act: closeMenu });
+    return list;
+  }
+
+  function tod(secs) {
+    var h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60);
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
+
+  function openMenu() { menuOpen = true; menuIndex = 0; renderMenu(); }
+  function closeMenu() { menuOpen = false; cancelAnchor(); renderMenu(); }
+
+  function menuKey(k) {
+    var list = items();
+    if (is(k, KEY.up)) menuIndex = (menuIndex + list.length - 1) % list.length;
+    else if (is(k, KEY.down)) menuIndex = (menuIndex + 1) % list.length;
+    else if (is(k, KEY.left)) { if (list[menuIndex].left) list[menuIndex].left(); }
+    else if (is(k, KEY.right)) { if (list[menuIndex].right) list[menuIndex].right(); }
+    else if (is(k, KEY.ok)) { activate(); return; }
+    else if (is(k, KEY.back) || is(k, KEY.red)) { closeMenu(); return; }
+    renderMenu();
+  }
+
+  function activate() {
+    var list = items();
+    var item = list[Math.min(menuIndex, list.length - 1)];
+    if (item && item.act) item.act();
+    renderMenu();
+  }
+
+  function adjustAnchor(delta) {
+    // Larger anchor ⇒ that frame is reached sooner ⇒ the shout happens EARLIER.
+    settings.setAnchor(settings.anchor() + delta);
+    // While playing, the drift check absorbs this smoothly instead of jumping.
+    if (state !== 'playing') targetChanged();
+  }
+
+  function editAnchor() {
+    editingAnchor = true;
+    anchorInput.hidden = false;
+    anchorInput.value = C.formatTimecode(settings.anchor(), 2);
+    anchorInput.focus();
+  }
+  function commitAnchor() {
+    var a = C.parseTimecode(anchorInput.value);
+    if (a !== null) { settings.setAnchor(a); targetChanged(); }
+    cancelAnchor();
+    renderMenu();
+  }
+  function cancelAnchor() {
+    editingAnchor = false;
+    anchorInput.hidden = true;
+    anchorInput.blur();
+  }
+
+  function targetChanged() { if (state === 'paused') render(); else evaluate(); }
+
+  // ── Clock check ─────────────────────────────────────────────────────────
+  function checkClock() {
+    if (clock.status === 'checking') return;
+    clock.status = 'checking';
+    var samples = [], si = 0, got = 0;
+    function next() {
+      if (got >= 5 || si >= C.TIME_SOURCES.length) return done();
+      var src = C.TIME_SOURCES[si];
+      var xhr = new XMLHttpRequest();
+      var t0 = Date.now();
+      xhr.open('GET', src.url, true);
+      xhr.timeout = 3000;
+      xhr.onload = function () {
+        var t1 = Date.now();
+        var r = xhr.status === 200 ? src.parse(xhr.responseText) : null;
+        if (r) { samples.push(C.clockSample(t0, t1, r.ms, r.resolution)); clock.source = src.name; got++; }
+        else si++;
+        setTimeout(next, 150);
+      };
+      xhr.onerror = xhr.ontimeout = function () { si++; setTimeout(next, 150); };
+      xhr.send();
+    }
+    function done() {
+      clock.sample = C.bestSample(samples);
+      clock.status = clock.sample ? 'ok' : 'failed';
+      render();
+    }
+    next();
+  }
+  if (params.noClockCheck === undefined) checkClock(); else clock.status = 'skipped';
+
+  // ── Rendering ───────────────────────────────────────────────────────────
+  function clockStr(ms, withDay) {
+    var d = new Date(ms);
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    var s = p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    if (!withDay) return s + '.' + Math.floor(d.getMilliseconds() / 100);
+    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + d.getDate() + ' ' +
+      ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()] + ' ' + s;
+  }
+
+  function clockLine() {
+    if (clock.status === 'checking') return 'checking internet time…';
+    if (clock.status === 'skipped') return 'not checked';
+    if (!clock.sample) return 'internet time unreachable (using TV clock)';
+    var s = clock.sample;
+    var applied = settings.clockCorrection() && C.shouldApply(s);
+    return 'TV clock ' + (s.offset >= 0 ? 'behind by ' : 'ahead by ') + (Math.abs(s.offset) / 1000).toFixed(3) +
+      ' s (±' + (s.uncertainty / 1000).toFixed(3) + ', ' + clock.source + ')' + (applied ? ' — corrected' : '');
+  }
+
+  function render(t) {
+    if (t === undefined) t = now();
+    var playingish = state === 'starting' || state === 'playing' || state === 'paused';
+    card.hidden = playingish;
+    pauseEl.hidden = state !== 'paused';
+
+    if (state === 'loading') {
+      cardTitle.textContent = 'Loading…'; cardSub.textContent = ''; cardNote.textContent = '';
+    } else if (state === 'waiting') {
+      var s = schedule(t);
+      cardTitle.textContent = 'When Harry Met Sally…';
+      cardSub.textContent = 'begins in ' + C.formatTimecode((C.movieStart(s) - t) / 1000, 0);
+      var notes = [];
+      if (s.custom) notes.push('TEST — countdown at ' + clockStr(s.target) + ', not midnight');
+      if (settings.anchorIsDefault()) notes.push('Anchor not measured yet — press ▼ › Anchor');
+      cardNote.textContent = notes.join('\n');
+    } else if (state === 'paused') {
+      pauseEl.textContent = 'Paused ' + C.formatTimecode((Date.now() - pausedAt) / 1000, 0) +
+        ' — press OK to jump ahead and stay on time';
+    } else if (state === 'finished') {
+      cardTitle.textContent = 'Happy New Year.'; cardSub.textContent = ''; cardNote.textContent = '';
+    } else if (state === 'failed') {
+      cardTitle.textContent = 'Can’t play'; cardSub.textContent = ''; cardNote.textContent = failMessage;
+    }
+
+    statusEl.hidden = !overlay;
+    if (overlay) statusEl.textContent = statusText(t);
+    if (menuOpen) menuInfo.textContent = menuInfoText(t);
+  }
+
+  function row(k, v) { while (k.length < 14) k += ' '; return k + v; }
+
+  function statusText(t) {
+    if (!ready) return 'loading…';
+    var s = schedule(t), toTarget = (s.target - t) / 1000, should = C.position(s, t);
+    var rows = [
+      row('now', clockStr(t)),
+      row('countdown at', clockStr(s.target, true) + (s.custom ? '   TEST' : '   midnight')),
+      row(toTarget >= 0 ? 'in' : 'past', C.formatTimecode(Math.abs(toTarget), 1)),
+      row('movie start', clockStr(C.movieStart(s))),
+      row('anchor', C.formatTimecode(s.anchor, 2) + (settings.anchorIsDefault() ? '   NOT MEASURED' : '')),
+      row('should be at', should >= 0 ? C.formatTimecode(should, 2) : '—'),
+      row('is at', C.formatTimecode(video.currentTime || 0, 2))
+    ];
+    if (state === 'playing' && lastDrift !== null) {
+      rows.push(row('drift', (lastDrift >= 0 ? '+' : '') + lastDrift.toFixed(3) + ' s' + (nudging ? '   correcting' : '')));
+    }
+    rows.push(row('clock', clockLine()));
+    rows.push(row('state', state));
+    return rows.join('\n');
+  }
+
+  function menuInfoText(t) {
+    if (!ready) return '';
+    var s = schedule(t);
+    return 'Countdown at ' + clockStr(s.target, true) + (s.custom ? ' (TEST)' : ' (midnight)') +
+      '\nMovie starts ' + clockStr(C.movieStart(s)) +
+      '\nAnchor ▶ = shout 0.1 s earlier, ◀ = later';
+  }
+
+  function renderMenu() {
+    menuEl.hidden = !menuOpen;
+    if (!menuOpen) return;
+    var list = items();
+    if (menuIndex >= list.length) menuIndex = list.length - 1;
+    menuList.innerHTML = '';
+    list.forEach(function (it, i) {
+      var li = document.createElement('li');
+      li.setAttribute('data-i', String(i));
+      if (i === menuIndex) li.className = 'focus';
+      li.textContent = it.label;
+      if (it.value !== undefined) {
+        var v = document.createElement('span');
+        v.className = 'val';
+        v.textContent = it.value;
+        li.appendChild(v);
+      }
+      menuList.appendChild(li);
+    });
+    menuInfo.textContent = menuInfoText(now());
+  }
+
+  // Test hook (harmless on the TV).
+  window.__midnight = {
+    state: function () { return state; },
+    expected: function () { var t = now(); return C.position(schedule(t), t); },
+    video: video, settings: settings, clock: clock
+  };
+
+  setState('loading');
+})();

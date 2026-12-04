@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lg-webos:
+    name: LG app — unit tests, browser end-to-end, packaging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Core unit tests
+        run: TZ=America/New_York node --test lgtv/test/
+      - name: End-to-end in headless Chromium (synthetic movie)
+        run: |
+          npm install --no-save playwright@1.49.1
+          npx playwright install --with-deps chromium
+          node lgtv/test/e2e.js
+      - name: Package with the LG CLI (no movie)
+        run: ALLOW_NO_MOVIE=1 tools/package_lg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: midnight-lg-ipk-without-movie
+          path: dist/*.ipk
+
+  tvos:
+    name: Apple TV app — Swift core tests and Xcode build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core unit tests
+        working-directory: MidnightPlayer
+        run: swift test
+      - name: Generate Xcode project
+        working-directory: MidnightPlayer
+        run: |
+          brew install xcodegen
+          xcodegen
+      - name: Build for Apple TV (unsigned)
+        working-directory: MidnightPlayer
+        run: |
+          set -o pipefail
+          xcodebuild -project MidnightPlayer.xcodeproj -target MidnightPlayer \
+            -sdk appletvos -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | tail -n 80

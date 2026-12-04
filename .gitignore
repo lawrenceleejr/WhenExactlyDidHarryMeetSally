@@ -10,3 +10,9 @@ DerivedData/
 .build/
 .swiftpm/
 .DS_Store
+
+# LG app
+lgtv/movie/*
+!lgtv/movie/.gitkeep
+dist/
+node_modules/

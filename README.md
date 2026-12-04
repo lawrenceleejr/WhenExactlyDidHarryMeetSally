@@ -1,122 +1,182 @@
 # WhenExactlyDidHarryMeetSally
 
-Play *When Harry Met Sally…* on an Apple TV so that the crowd's countdown
-shout, "Happy New Year!", lands exactly at **00:00:00**. Pausing doesn't break
-it: pressing play jumps ahead to where the movie should be, like pausing live
-TV. The design is in [PLAN.md](PLAN.md).
+Play *When Harry Met Sally…* so that the crowd's countdown shout, "Happy New
+Year!", lands exactly at **00:00:00**. Pausing doesn't break it: pressing
+play again jumps ahead to where the movie should be, like pausing live TV.
 
 ```
 position(now) = anchor − (midnight − now)
 ```
 
-Launching, resuming, coming back from the home screen and changing a setting
-all do the same thing: seek to that position and start on a precise
-host-clock tick.
+Launching, resuming, returning to the app and changing a setting all do the
+same thing: seek to where the movie should be a moment from now, wait for
+that moment, then play. A once-a-second check trims any remaining error by
+playing ±5 % faster or slower, with the pitch kept the same.
+
+**At the party only the TV is involved.** A computer is needed once, before
+the party, to prepare the file and install the app. The design notes are in
+[PLAN.md](PLAN.md).
 
 | path | what |
 |---|---|
-| `MidnightPlayer/` | the tvOS app (UIKit + AVFoundation) |
-| `MidnightPlayer/Sources/Core/` | the timing logic only, platform-independent and unit-tested |
-| `tools/prepare_movie.sh` | converts your movie file into an MP4 the Apple TV can play and puts it in `MidnightPlayer/Movie/` |
-| `web/sync.html` | backup with no app: a phone page that shows "the movie should read 1:02:13" |
+| `lgtv/` | **the LG webOS app** (the main route) |
+| `MidnightPlayer/` | an Apple TV version of the same app, if signing for Apple TV ever works out |
+| `tools/prepare_movie.sh` | converts your movie file into one the TV plays |
+| `tools/package_lg.sh` | builds the LG app package (`.ipk`), with the movie inside |
+| `web/sync.html` | backup with no app: a phone page showing "the movie should read 1:02:13" |
+| `.github/workflows/ci.yml` | CI: unit tests, a browser end-to-end test, LG packaging, and an Xcode build of the Apple TV app |
 
 ---
 
-## 1. One-time setup on the Mac
+## LG TV: setup
 
+### 0. On the TV (once)
+1. In the LG Content Store, install **Developer Mode**. Sign in with a free
+   LG developer account from <https://webostv.developer.lge.com>.
+2. Turn **Dev Mode Status** on (the TV restarts), then turn **Key Server**
+   on. Note the IP address and passphrase it shows.
+3. Settings:
+   - Set the time **automatically** and check the **time zone**.
+   - Turn off **Auto Power Off**: the TV switches itself off after 4 hours
+     with no remote presses. It's under the Eco or power-saving settings
+     (the name varies by model).
+   - Turn off automatic software updates until January.
+
+### 1. On the Mac (once)
 ```bash
-brew install xcodegen ffmpeg mpv
+brew install ffmpeg mpv node
+```
+```bash
+npm install -g @webos-tools/cli
+```
+```bash
+ares-setup-device
+```
+In `ares-setup-device`, add a device named `tv` with the TV's IP, port 9922
+and user `prisoner`. Then fetch the key, entering the passphrase from the
+Developer Mode app:
+```bash
+ares-novacom --device tv --getkey
 ```
 
-## 2. Prepare the movie
-
+### 2. Prepare the movie
 ```bash
 tools/prepare_movie.sh ~/Movies/WhenHarryMetSally.mkv
 ```
+This writes `lgtv/movie/movie.mp4`: H.264 or HEVC video with stereo AAC
+audio, at most 1080p. Sources over 4 GB are re-encoded to HEVC so the file
+fits on the TV. Add `--small` to force a ~1.5 GB encode, or `--preview` for a
+tiny 480p copy that keeps identical timing.
 
-This writes `MidnightPlayer/Movie/movie.mp4`. When the codecs are already
-compatible it's a fast remux; otherwise it re-encodes. The movie is
-git-ignored and never committed.
+**LG web apps can't read USB sticks**, so the movie has to go inside the app
+package. LG doesn't publish a size limit, so **install the `--preview`
+version first**, then the full one, well before the party.
 
-For quick development installs, make a small 480p copy instead. It has the
-same timing:
-
+### 3. Measure the anchor
+The anchor is the timecode where the crowd finishes "…two, one" and shouts
+"Happy New Year!". Measure it on the file from step 2:
 ```bash
-tools/prepare_movie.sh ~/Movies/WhenHarryMetSally.mkv --preview
+mpv --osd-fractions --osd-level=3 --start=1:24:00 lgtv/movie/movie.mp4
 ```
-
-## 3. Measure the anchor
-
-The anchor is the timecode in `movie.mp4` where the crowd finishes "…two,
-one" and shouts "Happy New Year!". Measure it on **this file**, because
-different releases are offset by several seconds.
-
-```bash
-mpv --osd-fractions --osd-level=3 --start=1:24:00 MidnightPlayer/Movie/movie.mp4
-```
-
 In mpv:
-- `[` and `]` slow down or speed up playback; 0.5× helps you hear the
-  onset.
+- `[` and `]` change speed.
 - `space` pauses.
 - `,` and `.` step one frame at a time.
 
-Write the time down to about 0.05 s. Then set it either in
-`Sources/Core/PlayerSettings.swift` (`defaultAnchor`) or on the Apple TV
-under *swipe up › Set anchor*. Until you do, the start screen shows a
-warning.
+Note the time to about 0.05 s.
 
-## 4. Build and install on the Apple TV (free Apple ID, no paid account)
-
+### 4. Package and install
 ```bash
-cd MidnightPlayer && xcodegen
+APP_ID=edu.yourname.midnight ANCHOR=1:26:13.42 tools/package_lg.sh
 ```
-
 ```bash
-open MidnightPlayer.xcodeproj
+ares-install --device tv dist/*.ipk
 ```
+```bash
+ares-launch --device tv edu.yourname.midnight
+```
+`ANCHOR` builds your measurement into the app. You can still fine-tune it on
+the TV.
 
-1. Open `project.yml` (or the target's *Signing & Capabilities* tab) and
-   change `com.example.midnightplayer` to something unique, for example
-   `edu.yourname.midnightplayer`.
-2. Under *Signing & Capabilities*, choose your **Personal Team**. Add a
-   personal Apple ID under *Xcode › Settings › Accounts* if it isn't listed.
-3. On the Apple TV, open *Settings › Remotes and Devices › Remote App and
-   Devices*. The Apple TV then appears in Xcode's device list; pair it.
-4. Pick the Apple TV as the run destination and press ⌘R.
+### 5. Using it
+Open **Midnight** on the TV any time before about 22:30. It shows "begins in
+mm:ss" and starts by itself.
 
-A free signature lasts **7 days**. Do the final install around Dec 27 and
-press ⌘R again if needed. Installing the full-size movie over Wi-Fi takes a
-while, so use the `--preview` copy while you're iterating.
-
-## 5. Using it
-
-Open **Midnight** on the Apple TV any time before about 22:30. It shows
-"begins in mm:ss" and starts by itself.
-
-| Siri Remote | does |
+| LG remote | does |
 |---|---|
-| Play/Pause | pause; press again to jump to where the movie should be now |
-| Click (centre) or swipe down | show/hide the status readout (times, drift, clock error) |
-| Swipe up or click up | settings: test countdowns, rehearsal time, anchor, ±0.1 s calibration, clock re-check |
-| Menu | hides the readout; otherwise goes to the home screen. Reopening the app puts you back in sync |
+| **OK** (or ▶ / ❚❚, or a pointer click on the picture) | pause; press again to **jump ahead** and stay on time |
+| **▲** or BLUE | status readout: times, drift, TV clock error |
+| **▼** or RED | settings (see below) |
+| **BACK** | closes the readout or settings. It never exits the app by accident; use HOME to leave |
 
-Scrubbing is disabled on purpose.
+The settings menu has:
+- test countdowns in 1, 3 or 10 minutes;
+- a rehearsal at a chosen time of day (◀▶ in 15-minute steps);
+- *Back to midnight*;
+- the anchor: ◀▶ moves the shout 0.1 s later or earlier, and OK lets you type
+  the value;
+- *Correct TV clock from internet time* (on by default).
 
-**Testing:** *swipe up › Test: countdown in 3 min* starts the movie 3 minutes
-before the countdown. To check timing, film the TV next to
-[time.gov](https://time.gov). Test and rehearsal targets switch back to
-midnight automatically once that run's movie would have ended, so a
-forgotten test setting can't spoil the party.
+Test and rehearsal targets switch back to midnight by themselves once that
+run's movie would have ended.
 
-## 6. Run the core tests (any Mac, or Linux with Swift)
+The app checks the TV's clock against internet time from `time.akamai.com`,
+or `cloudflare.com` as a fallback. It corrects the clock only when the error
+is bigger than the measurement's own uncertainty. The status readout shows
+the result.
+
+**Developer Mode expires.** Recent TVs allow ~1000 hours and older ones 50
+hours, and **apps are removed when it lapses**. Before the party, open the
+Developer Mode app and press **Extend**. This needs no computer.
+
+### 6. Test (December)
+1. *▼ › Test: countdown in 3 min.* Film the TV next to
+   [time.gov](https://time.gov) and check that the shout lands on :00. If it
+   doesn't, adjust with ◀▶ on Anchor.
+2. Pause for 20 s, for 2 minutes, and for 10 minutes. Each time, resuming
+   must still land the shout on time.
+3. Press HOME and reopen the app. Switch the TV off and on. Both should come
+   back in sync.
+4. Do one full rehearsal from 0:00, using *Rehearsal* set to an evening time.
+
+---
+
+## Tests
+
+```bash
+TZ=America/New_York node --test lgtv/test/
+```
+Unit tests for the timing core.
+
+```bash
+node lgtv/test/e2e.js
+```
+Runs the real app in headless Chromium with a generated 3-minute video
+(needs ffmpeg and Playwright).
 
 ```bash
 cd MidnightPlayer && swift test
 ```
+The Apple TV version's core tests.
+
+CI (`.github/workflows/ci.yml`) runs all of these, packages the LG app with
+LG's own tool, and builds the Apple TV app with Xcode on a macOS runner.
+
+## Apple TV version (optional)
+
+`MidnightPlayer/` has the same behaviour as a tvOS app:
+
+```bash
+tools/prepare_movie.sh in.mkv --dest tvos
+```
+```bash
+cd MidnightPlayer && xcodegen && open MidnightPlayer.xcodeproj
+```
+
+Choose a Personal Team for signing and run it on the Apple TV. CI checks that
+it compiles, but installing it still needs Apple signing.
 
 ## Backup with no app
 
-Open `web/sync.html` on your phone. Enter the anchor and it shows the time
-to press play (Apple TV app, purchased copy) and, live, what the movie
-should read right now. After a pause, scrub to that number.
+Open `web/sync.html` on your phone. It shows when to press play and, live,
+what the movie should read right now. After a pause, scrub to that number.

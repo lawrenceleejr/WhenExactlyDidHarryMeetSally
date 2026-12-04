@@ -1,44 +1,77 @@
 #!/usr/bin/env bash
-# Turn whatever movie file you have into something AVPlayer on Apple TV plays,
-# and drop it where the Xcode project picks it up.
+# Turn whatever movie file you have into one the TV plays, and put it where
+# the app packaging picks it up.
 #
-#   tools/prepare_movie.sh ~/Movies/WhenHarryMetSally.mkv            # full quality
-#   tools/prepare_movie.sh ~/Movies/WhenHarryMetSally.mkv --preview  # small 480p copy for fast dev installs
+#   tools/prepare_movie.sh INPUT                 # LG TV (default): lgtv/movie/movie.mp4
+#   tools/prepare_movie.sh INPUT --small         # LG, re-encoded to ~1.5 GB HEVC (if the TV is short on space)
+#   tools/prepare_movie.sh INPUT --preview       # tiny 480p copy for fast test installs
+#   tools/prepare_movie.sh INPUT --dest tvos     # Apple TV app: MidnightPlayer/Movie/movie.mp4
 #
-# Both variants keep identical timing, so the anchor measured on one holds for the other.
-# Measure the anchor on the file this script writes, not on the original.
+# Every variant keeps identical timing, so an anchor measured on one holds for
+# the others. Measure the anchor on the file this script writes.
 set -euo pipefail
 
-in="${1:?usage: prepare_movie.sh INPUT [--preview]}"
-mode="${2:-full}"
+in="${1:?usage: prepare_movie.sh INPUT [--preview|--small] [--dest lg|tvos]}"; shift
+mode=full dest=lg
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --preview) mode=preview ;;
+    --small)   mode=small ;;
+    --dest)    dest="${2:?--dest needs lg or tvos}"; shift ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
 here="$(cd "$(dirname "$0")" && pwd)"
-out_dir="$here/../MidnightPlayer/Movie"
+case "$dest" in
+  lg)   out_dir="$here/../lgtv/movie" ;;
+  tvos) out_dir="$here/../MidnightPlayer/Movie" ;;
+  *) echo "--dest must be lg or tvos" >&2; exit 2 ;;
+esac
 out="$out_dir/movie.mp4"
 mkdir -p "$out_dir"
 rm -f "$out_dir"/*.mp4 "$out_dir"/*.m4v "$out_dir"/*.mov
 
 vcodec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$in")
 acodec=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$in")
-echo "source: video=$vcodec audio=$acodec"
+bytes=$(stat -c %s "$in" 2>/dev/null || stat -f %z "$in")
+echo "source: video=$vcodec audio=$acodec size=$((bytes / 1000000)) MB → $dest ($mode)"
 
 common=(-map 0:v:0 -map 0:a:0 -sn -dn -map_metadata -1 -movflags +faststart -avoid_negative_ts make_zero)
+# Cap at 1080p; a TV app doesn't need 4K for this.
+scale1080="scale='min(1920,iw)':-2"
 
-if [[ "$mode" == "--preview" ]]; then
-  ffmpeg -hide_banner -y -i "$in" "${common[@]}" \
-    -vf "scale=-2:480" -c:v libx264 -preset veryfast -crf 28 \
-    -c:a aac -b:a 96k -ac 2 "$out"
-else
-  case "$vcodec" in
-    h264) vopts=(-c:v copy) ;;
-    hevc) vopts=(-c:v copy -tag:v hvc1) ;;          # Apple needs the hvc1 tag
-    *)    vopts=(-c:v libx264 -preset slow -crf 18) ;;
-  esac
-  case "$acodec" in
-    aac|ac3|eac3) aopts=(-c:a copy) ;;
-    *)            aopts=(-c:a aac -b:a 192k) ;;     # e.g. DTS, TrueHD, FLAC
-  esac
-  ffmpeg -hide_banner -y -i "$in" "${common[@]}" "${vopts[@]}" "${aopts[@]}" "$out"
-fi
+case "$mode" in
+  preview)
+    vopts=(-vf "scale=-2:480" -c:v libx264 -preset veryfast -crf 28)
+    aopts=(-c:a aac -b:a 96k -ac 2) ;;
+  small)
+    vopts=(-vf "$scale1080" -c:v libx265 -preset medium -crf 24 -tag:v hvc1)
+    aopts=(-c:a aac -b:a 160k -ac 2) ;;
+  full)
+    if [[ "$dest" == lg && $bytes -gt 4000000000 ]]; then
+      echo "source is over 4 GB; re-encoding to HEVC so it fits on the TV (this takes a while)"
+      vopts=(-vf "$scale1080" -c:v libx265 -preset medium -crf 22 -tag:v hvc1)
+    else
+      case "$vcodec" in
+        h264) vopts=(-c:v copy) ;;
+        hevc) vopts=(-c:v copy -tag:v hvc1) ;;     # Apple needs the hvc1 tag; LG accepts it
+        *)    vopts=(-vf "$scale1080" -c:v libx264 -preset slow -crf 18) ;;
+      esac
+    fi
+    if [[ "$dest" == lg ]]; then
+      # Stereo AAC is the safest bet for the TV's web player.
+      if [[ "$acodec" == aac ]]; then aopts=(-c:a copy); else aopts=(-c:a aac -b:a 192k -ac 2); fi
+    else
+      case "$acodec" in
+        aac|ac3|eac3) aopts=(-c:a copy) ;;
+        *)            aopts=(-c:a aac -b:a 192k) ;;  # e.g. DTS, TrueHD, FLAC
+      esac
+    fi ;;
+esac
+
+ffmpeg -hide_banner -y -i "$in" "${common[@]}" "${vopts[@]}" "${aopts[@]}" "$out"
 
 size=$(du -h "$out" | cut -f1)
 dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out")

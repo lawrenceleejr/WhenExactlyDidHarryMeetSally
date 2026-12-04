@@ -1,0 +1,43 @@
+html, body {
+  margin: 0; width: 100%; height: 100%; overflow: hidden;
+  background: #000; color: #e8e8e8;
+  font-family: "LG Smart UI", "Helvetica Neue", Arial, sans-serif;
+}
+[hidden] { display: none !important; }
+
+#movie { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; background: #000; object-fit: contain; }
+#keepawake { position: absolute; left: 0; top: 0; width: 2px; height: 2px; opacity: 0.01; }
+
+/* Title card: one line of type, nothing else. */
+#card {
+  position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; text-align: center; background: #000;
+}
+#cardTitle { font: italic 400 80px/1.1 Georgia, "Times New Roman", serif; color: #ece6d6; }
+#cardSub   { margin-top: 28px; font-size: 40px; color: #a8a8a8; font-variant-numeric: tabular-nums; }
+#cardNote  { margin-top: 28px; font-size: 26px; color: #e3b25a; white-space: pre-line; max-width: 1400px; }
+
+#pause {
+  position: absolute; left: 96px; bottom: 64px; font-size: 30px; color: #ddd;
+  text-shadow: 0 0 6px #000, 0 0 2px #000; font-variant-numeric: tabular-nums;
+}
+
+#status {
+  position: absolute; left: 96px; top: 54px; margin: 0;
+  font: 24px/1.45 "Courier New", monospace; color: #eee;
+  text-shadow: 0 0 6px #000, 0 0 2px #000;
+}
+
+/* Settings: a plain list, the focused row marked by a single rule. */
+#menu {
+  position: absolute; right: 96px; top: 54px; width: 820px; padding: 28px 36px;
+  background: rgba(10, 10, 10, 0.92); font-size: 26px;
+}
+.menuTitle { font: italic 34px Georgia, serif; color: #ece6d6; margin-bottom: 10px; }
+#menuInfo { color: #9a9a9a; font-size: 22px; white-space: pre-line; margin-bottom: 16px; font-variant-numeric: tabular-nums; }
+#menuItems { list-style: none; margin: 0; padding: 0; }
+#menuItems li { padding: 10px 0 10px 18px; border-left: 3px solid transparent; color: #cfcfcf; }
+#menuItems li.focus { border-left-color: #e3b25a; color: #fff; }
+#menuItems li .val { float: right; color: #e3b25a; font-variant-numeric: tabular-nums; }
+.menuHint { margin-top: 16px; color: #777; font-size: 20px; }
+#anchorInput { margin-top: 12px; width: 100%; font-size: 30px; background: #222; color: #fff; border: 0; padding: 8px; }

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Midnight</title>
+<meta name="viewport" content="width=1920, height=1080">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <video id="movie" preload="auto" playsinline></video>
+  <!-- Tiny looping black clip: keeps the TV's screensaver away while we wait for the start time. -->
+  <video id="keepawake" src="keepawake.mp4" muted loop playsinline></video>
+
+  <div id="card">
+    <div id="cardTitle">Loading…</div>
+    <div id="cardSub"></div>
+    <div id="cardNote"></div>
+  </div>
+
+  <div id="pause" hidden></div>
+  <pre id="status" hidden></pre>
+
+  <div id="menu" hidden>
+    <div class="menuTitle">Midnight Player</div>
+    <div id="menuInfo"></div>
+    <ul id="menuItems"></ul>
+    <div class="menuHint">▲▼ choose · OK select · ◀▶ adjust · BACK close</div>
+    <input id="anchorInput" type="text" inputmode="decimal" autocomplete="off" hidden>
+  </div>
+
+  <script src="js/core.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
