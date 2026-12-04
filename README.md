@@ -144,7 +144,7 @@ Developer Mode app and press **Extend**. This needs no computer.
 ## Tests
 
 ```bash
-TZ=America/New_York node --test lgtv/test/
+TZ=America/New_York node --test lgtv/test/*.test.js
 ```
 Unit tests for the timing core.
 

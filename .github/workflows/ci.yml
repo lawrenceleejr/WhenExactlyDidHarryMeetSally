@@ -17,7 +17,7 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Core unit tests
-        run: TZ=America/New_York node --test lgtv/test/
+        run: TZ=America/New_York node --test lgtv/test/*.test.js
       - name: End-to-end in headless Chromium (synthetic movie)
         run: |
           npm install --no-save playwright@1.49.1

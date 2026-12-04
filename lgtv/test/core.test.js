@@ -1,4 +1,4 @@
-// Run: TZ=America/New_York node --test lgtv/test/
+// Run: TZ=America/New_York node --test lgtv/test/*.test.js
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
@@ -99,9 +99,13 @@ test('clock sample math, best pick, and when to apply', () => {
   assert.strictEqual(s.rtt, 80);
   close(s.uncertainty, 40.5);
   assert.ok(C.shouldApply(s));
-  // Whole-second server: a 300 ms error is within its ±500 ms, so leave the clock alone.
+  // Whole-second server: the estimate (760 ms) isn't > 2 × its ±540 ms uncertainty, so correcting
+  // could make things worse (it would leave 460 ms of error vs. 300 ms now). Leave the clock alone.
   const coarse = C.clockSample(t0, t1, Math.floor(server / 1000) * 1000, 1000);
+  close(coarse.offset, 760); close(coarse.uncertainty, 540);
   assert.ok(!C.shouldApply(coarse));
+  // A big error is corrected even from a coarse source.
+  assert.ok(C.shouldApply(C.clockSample(t0 - 5000, t1 - 5000, Math.floor(server / 1000) * 1000, 1000)));
   assert.deepStrictEqual(C.bestSample([coarse, s, { offset: 9, rtt: -1, uncertainty: 0 }, null]), s);
   assert.strictEqual(C.bestSample([]), null);
 });

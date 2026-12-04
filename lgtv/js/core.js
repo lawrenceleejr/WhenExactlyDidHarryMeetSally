@@ -151,9 +151,13 @@
     return best;
   }
 
-  /** Only correct the TV clock when the measured error is bigger than our uncertainty. */
+  /**
+   * Only correct the TV clock when that can't make it worse: if the estimate
+   * is more than twice its uncertainty U, the true error is > U, while what
+   * correcting leaves behind is ≤ U.
+   */
   function shouldApply(sample) {
-    return !!sample && Math.abs(sample.offset) > sample.uncertainty;
+    return !!sample && Math.abs(sample.offset) > 2 * sample.uncertainty;
   }
 
   // ── Settings (storage injected so tests can use a fake) ─────────────────
