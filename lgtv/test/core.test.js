@@ -346,6 +346,8 @@ test('clock format: 12-hour with am/pm by default, or 24-hour', () => {
   assert.deepStrictEqual(C.formatClock(at(12, 0, 1), false), { hms: '12:00:01', suffix: 'pm' });   // noon
   assert.deepStrictEqual(C.formatClock(at(23, 59, 59), false), { hms: '11:59:59', suffix: 'pm' });
   assert.deepStrictEqual(C.formatClock(at(23, 59, 59), true), { hms: '23:59:59', suffix: '' });
+  assert.deepStrictEqual(C.formatClock(at(23, 42, 59), false, true), { hms: '11:42', suffix: 'pm' });   // hour:minute only
+  assert.deepStrictEqual(C.formatClock(at(7, 5, 9), true, true), { hms: '07:05', suffix: '' });
   const st = new C.Settings(fakeStorage());
   assert.strictEqual(st.clock24(), false);
   st.setClock24(true);

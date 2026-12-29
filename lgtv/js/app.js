@@ -303,8 +303,10 @@
   function renderCornerClock(t) {
     cornerClock.hidden = !settings.cornerClock() || state === 'loading' || state === 'failed';
     if (cornerClock.hidden) return;
-    var p = parts(t), f = C.formatClock(p, settings.clock24());
-    var tenths = precise(t) ? String(Math.floor(p.ms / 100)) : '';
+    // Hours and minutes until the last 5 minutes; then seconds and tenths.
+    var exact = precise(t);
+    var p = parts(t), f = C.formatClock(p, settings.clock24(), !exact);
+    var tenths = exact ? String(Math.floor(p.ms / 100)) : '';
     var key = f.hms + '|' + tenths + '|' + f.suffix;
     if (key !== clockText) {
       clockText = key;

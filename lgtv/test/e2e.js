@@ -258,9 +258,9 @@ async function features(browser) {
     await page.waitForTimeout(300);
     const txt = await clockText(page);
     const appNow = await page.evaluate(() => { const d = new Date(window.__midnight.appNow());
-      return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':'); });
+      return [d.getHours(), d.getMinutes()].map(n => String(n).padStart(2, '0')).join(':'); });
     const visible = await page.isVisible('#cornerClock');
-    check(mode, '24-hour corner clock shows the time to the second, 15 min out', visible && /^\d\d:\d\d:\d\d$/.test(txt) && txt === appNow,
+    check(mode, '24-hour corner clock: hour:minute only, 15 min out', visible && /^\d\d:\d\d$/.test(txt) && txt === appNow,
       `"${txt}" vs app clock ${appNow}`);
     const next = await page.textContent('#ccNext');
     check(mode, 'no "next midnight" line when no city is within 36 h', next === '' || /next: midnight in/.test(next), `"${next}"`);
@@ -274,9 +274,8 @@ async function features(browser) {
     await page.waitForTimeout(300);
     const txt = await clockText(page);
     const want = await page.evaluate(() => { const d = new Date(window.__midnight.appNow());
-      return (d.getHours() % 12 || 12) + ':' + [d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':') +
-        (d.getHours() < 12 ? 'am' : 'pm'); });
-    check(mode, '12-hour corner clock (default) with am/pm', txt === want, `"${txt}" vs ${want}`);
+      return (d.getHours() % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0') + (d.getHours() < 12 ? 'am' : 'pm'); });
+    check(mode, '12-hour corner clock (default): hour:minute with am/pm', txt === want, `"${txt}" vs ${want}`);
     check(mode, 'no page errors (12-hour)', errs.length === 0, errs.join('; '));
     await page.close();
   }
@@ -327,7 +326,7 @@ async function features(browser) {
     await page.waitForTimeout(300);
     const txt = await clockText(page);
     const tokyo = await page.evaluate(() => { const d = new Date(window.__midnight.appNow() + 540 * 60000);
-      return [d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()].map(n => String(n).padStart(2, '0')).join(':'); });
+      return [d.getUTCHours(), d.getUTCMinutes()].map(n => String(n).padStart(2, '0')).join(':'); });
     await page.keyboard.press('ArrowUp');
     await page.waitForTimeout(200);
     const status = await page.textContent('#status');

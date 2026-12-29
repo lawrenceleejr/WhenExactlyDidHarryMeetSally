@@ -144,12 +144,13 @@
 
   /**
    * Time of day for display: { hms: "11:59:58" or "23:59:58", suffix: "pm" or "" }.
-   * 12-hour: no leading zero, 12 for midnight and noon.
+   * 12-hour: no leading zero, 12 for midnight and noon. noSeconds: "11:59".
    */
-  function formatClock(p, use24) {
+  function formatClock(p, use24, noSeconds) {
     function two(n) { return (n < 10 ? '0' : '') + n; }
-    if (use24) return { hms: two(p.h) + ':' + two(p.mi) + ':' + two(p.s), suffix: '' };
-    return { hms: (p.h % 12 || 12) + ':' + two(p.mi) + ':' + two(p.s), suffix: p.h < 12 ? 'am' : 'pm' };
+    var tail = ':' + two(p.mi) + (noSeconds ? '' : ':' + two(p.s));
+    if (use24) return { hms: two(p.h) + tail, suffix: '' };
+    return { hms: (p.h % 12 || 12) + tail, suffix: p.h < 12 ? 'am' : 'pm' };
   }
 
   /** Midnight starting the day that contains `ms`, in an offset (or TV-local with null). */
