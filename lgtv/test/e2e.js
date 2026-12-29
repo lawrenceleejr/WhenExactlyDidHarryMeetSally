@@ -20,6 +20,8 @@
 //   6. a missing first movie path falls back to the next one;
 //   7. at the end of the movie it goes round again, in sync;
 //   (tv)      speed changes are tested invisibly at the first start and turned off;
+//   (desktop) corner clock, tenths in the last 5 minutes, fireworks at the
+//             countdown, a midnight elsewhere, and the time-zone setting;
 //   (tv-rate) speed control stays on and holds the drift down.
 'use strict';
 const WEBOS_UA = 'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.128 Safari/537.36 WebAppManager';
@@ -233,8 +235,97 @@ async function suite(browser, mode) {
 
 }
 
+/** Corner clock, fireworks, time zones, world midnights (player-independent, so desktop only). */
+async function features(browser) {
+  const mode = 'features';
+  const open = async (store, q) => {
+    const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+    const errs = []; page.on('pageerror', e => errs.push(e.message));
+    await page.addInitScript(`(() => { const s = ${JSON.stringify(store)};
+      for (const k in s) try { localStorage.setItem('midnight.' + k, s[k]); } catch (e) {} })();`);
+    await page.goto('file://' + path.join(appDir, 'index.html') + '?' + new URLSearchParams({
+      src: 'file://' + clip, anchor: String(ANCHOR), noClockCheck: '', ...q }));
+    await waitPlaying(page, 15000);
+    return { page, errs };
+  };
+  const clockText = page => page.evaluate(() => document.getElementById('ccTime').textContent);
+
+  // Far from the countdown: whole seconds, matching the app's clock.
+  {
+    const { page, errs } = await open({ cornerClock: 'on' }, { testIn: '900' });
+    await page.waitForTimeout(300);
+    const txt = await clockText(page);
+    const appNow = await page.evaluate(() => { const d = new Date(window.__midnight.appNow());
+      return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':'); });
+    const visible = await page.isVisible('#cornerClock');
+    check(mode, 'corner clock shows the time to the second, 15 min out', visible && /^\d\d:\d\d:\d\d$/.test(txt) && txt === appNow,
+      `"${txt}" vs app clock ${appNow}`);
+    const next = await page.textContent('#ccNext');
+    check(mode, 'no "next midnight" line when no city is within 36 h', next === '' || /next: midnight in/.test(next), `"${next}"`);
+    check(mode, 'no page errors (clock)', errs.length === 0, errs.join('; '));
+    await page.close();
+  }
+
+  // Inside the last 5 minutes: tenths, redrawn every frame; then fireworks at the countdown.
+  {
+    const { page, errs } = await open({ cornerClock: 'on' }, { testIn: '12' });
+    await page.waitForTimeout(300);
+    const a = await clockText(page);
+    await page.waitForTimeout(170);
+    const b = await clockText(page);
+    check(mode, 'last 5 minutes: tenths of a second, updating', /^\d\d:\d\d:\d\d\.\d$/.test(a) && a !== b, `"${a}" then "${b}"`);
+    await page.screenshot({ path: path.join(work, 'features-clock-tenths.png') });
+    // Wait for the countdown (12 s after load).
+    const deadline = Date.now() + 20000;
+    let fw = { active: false };
+    while (Date.now() < deadline) {
+      fw = await page.evaluate(() => ({ active: window.__midnight.fireworks.active(), n: window.__midnight.fireworks.count(),
+        toast: document.getElementById('toast').textContent, t: window.__midnight.appNow() }));
+      if (fw.active && fw.n > 0) break;
+      await page.waitForTimeout(100);
+    }
+    await page.waitForTimeout(1800);
+    await page.screenshot({ path: path.join(work, 'features-fireworks.png') });
+    const later = await page.evaluate(() => ({ n: window.__midnight.fireworks.count(), canvas: !document.getElementById('fireworks').hidden }));
+    check(mode, 'fireworks launch from the clock at the countdown, with "Happy New Year!"',
+      fw.active && later.canvas && later.n > 20 && /Happy New Year!/.test(fw.toast), `sparks=${later.n} toast="${fw.toast}"`);
+    check(mode, 'no page errors (fireworks)', errs.length === 0, errs.join('; '));
+    await page.close();
+  }
+
+  // A midnight elsewhere: toast with the city, a small burst. Fireworks off → no rockets, still the toast.
+  {
+    const { page, errs } = await open({ cornerClock: 'on' }, { testIn: '900' });
+    await page.evaluate(() => window.__midnight.celebrate('Tokyo'));
+    await page.waitForTimeout(1500);
+    const t1 = await page.evaluate(() => ({ toast: document.getElementById('toast').textContent, n: window.__midnight.fireworks.count() }));
+    await page.screenshot({ path: path.join(work, 'features-world.png') });
+    check(mode, 'a midnight elsewhere: "Happy New Year, Tokyo!" and a small burst', /Happy New Year, Tokyo!/.test(t1.toast) && t1.n > 0,
+      `toast="${t1.toast}" sparks=${t1.n}`);
+    check(mode, 'no page errors (world)', errs.length === 0, errs.join('; '));
+    await page.close();
+  }
+
+  // Time zone: the clock shows Tokyo time whatever the machine's zone.
+  {
+    const { page, errs } = await open({ cornerClock: 'on', timeZone: 'tokyo' }, { testIn: '900' });
+    await page.waitForTimeout(300);
+    const txt = await clockText(page);
+    const tokyo = await page.evaluate(() => { const d = new Date(window.__midnight.appNow() + 540 * 60000);
+      return [d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()].map(n => String(n).padStart(2, '0')).join(':'); });
+    await page.keyboard.press('ArrowUp');
+    await page.waitForTimeout(200);
+    const status = await page.textContent('#status');
+    check(mode, 'time zone setting: the clock shows Tokyo time', txt === tokyo && /Tokyo \(UTC\+09:00\)/.test(status),
+      `"${txt}" vs Tokyo ${tokyo}`);
+    check(mode, 'no page errors (time zone)', errs.length === 0, errs.join('; '));
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  await features(browser);
   for (const mode of ['desktop', 'tv', 'tv-rate']) await suite(browser, mode);
   await browser.close();
   console.log(`\nscreenshots in ${work}`);

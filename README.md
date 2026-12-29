@@ -183,6 +183,25 @@ any internet-time correction. Hold a clock you trust next to it. If they
 disagree, use **▼ › Clock adjust**: ◀▶ shifts the app's clock 1 s at a time,
 and OK resets it. For sub-second fine-tuning, use ◀▶ on Anchor (0.1 s).
 
+**Corner clock and fireworks.** Turn on *▼ › Corner clock* for an elegant
+clock in the bottom-right corner, set in Fraunces (bundled with the app,
+since the TV may be offline). It shows the app's own clock, the time the
+movie is synchronised to. In the **last 5 minutes before the countdown** it
+switches to **tenths of a second**, redrawn every frame. At the countdown,
+**fireworks** launch from the clock with "Happy New Year!". *Fireworks at the
+countdown* turns that on or off, and with the clock hidden they launch from
+the corner.
+
+**Time zone and midnights around the world.** *▼ › Time zone* (◀▶) sets your
+zone for the clock and for your midnight; the default is the TV's own
+setting. With *Midnights around the world* on, each place's midnight gets a
+small burst and "Happy New Year, Tokyo!" as it passes, from Kiritimati
+(10:00 UTC on Dec 31) to Baker Island (12:00 UTC on Jan 1). The clock shows
+which place is next. The time zones are a built-in table of New Year's night
+offsets, including southern-hemisphere summer time, so they don't depend on
+the TV having time-zone data. *Preview: fireworks* and *Preview: a midnight
+elsewhere* let you see both now.
+
 The settings menu has:
 - test countdowns in 1, 3 or 10 minutes;
 - a rehearsal at a chosen time of day (◀▶ in 15-minute steps);

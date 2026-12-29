@@ -18,6 +18,7 @@ trap 'rm -rf "$stage"' EXIT
 
 cp "$app"/{appinfo.json,index.html,style.css,icon.png,largeIcon.png,keepawake.mp4} "$stage/"
 cp -R "$app/js" "$stage/js"
+cp -R "$app/fonts" "$stage/fonts"
 mkdir -p "$stage/movie"
 
 if [[ -f "$app/movie/movie.mp4" ]]; then

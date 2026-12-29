@@ -91,15 +91,112 @@
     return d;
   }
 
+  // ── Time zones ──────────────────────────────────────────────────────────
+  //
+  // Offsets (minutes east of UTC) in force on New Year's night, southern-hemisphere
+  // summer time included. Nobody changes clocks around New Year, so this table is
+  // exact for the night that matters (and for any date December–February), and it
+  // doesn't depend on the TV's browser having time-zone data. East to west.
+  var ZONES = [
+    ['kiritimati', 'Kiritimati', 840], ['chatham', 'Chatham Islands', 825], ['auckland', 'Auckland', 780],
+    ['suva', 'Fiji', 720], ['sydney', 'Sydney', 660], ['adelaide', 'Adelaide', 630],
+    ['brisbane', 'Brisbane', 600], ['darwin', 'Darwin', 570], ['tokyo', 'Tokyo', 540],
+    ['beijing', 'Beijing', 480], ['bangkok', 'Bangkok', 420], ['yangon', 'Yangon', 390],
+    ['dhaka', 'Dhaka', 360], ['kathmandu', 'Kathmandu', 345], ['delhi', 'New Delhi', 330],
+    ['karachi', 'Karachi', 300], ['kabul', 'Kabul', 270], ['dubai', 'Dubai', 240],
+    ['tehran', 'Tehran', 210], ['moscow', 'Moscow', 180], ['cairo', 'Cairo', 120],
+    ['paris', 'Paris', 60], ['london', 'London', 0], ['azores', 'the Azores', -60],
+    ['noronha', 'Fernando de Noronha', -120], ['rio', 'Rio de Janeiro', -180], ['stjohns', 'St. John\u2019s', -210],
+    ['halifax', 'Halifax', -240], ['newyork', 'New York', -300], ['chicago', 'Chicago', -360],
+    ['denver', 'Denver', -420], ['losangeles', 'Los Angeles', -480], ['anchorage', 'Anchorage', -540],
+    ['marquesas', 'the Marquesas', -570], ['honolulu', 'Honolulu', -600], ['pagopago', 'Pago Pago', -660],
+    ['baker', 'Baker Island', -720]
+  ].map(function (z) { return { id: z[0], name: z[1], offsetMin: z[2] }; });
+
+  function zoneById(id) {
+    for (var i = 0; i < ZONES.length; i++) if (ZONES[i].id === id) return ZONES[i];
+    return null;
+  }
+
+  /** "UTC+05:45" style label for an offset in minutes. */
+  function offsetLabel(min) {
+    var a = Math.abs(min), h = Math.floor(a / 60), m = a % 60;
+    return 'UTC' + (min < 0 ? '\u2212' : '+') + (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
+
+  /** The TV's own offset at a given instant (minutes east of UTC). */
+  function localOffsetMin(atMs) { return -new Date(atMs).getTimezoneOffset(); }
+
   /**
-   * The local midnight to aim for when looping: the nearest one, so the loop's
-   * phase never changes during the party (it switches to the next night at noon).
+   * Calendar parts of an instant, in a fixed offset (minutes) or, with null,
+   * the TV's local time zone.
    */
-  function nearestMidnight(nowMs) {
-    var d = new Date(nowMs);
-    if (d.getHours() >= 12) d.setDate(d.getDate() + 1);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
+  function zonedParts(ms, offsetMin) {
+    if (offsetMin === null || offsetMin === undefined) {
+      var l = new Date(ms);
+      return { y: l.getFullYear(), mo: l.getMonth(), d: l.getDate(), wd: l.getDay(),
+               h: l.getHours(), mi: l.getMinutes(), s: l.getSeconds(), ms: l.getMilliseconds() };
+    }
+    var u = new Date(ms + offsetMin * 60000);
+    return { y: u.getUTCFullYear(), mo: u.getUTCMonth(), d: u.getUTCDate(), wd: u.getUTCDay(),
+             h: u.getUTCHours(), mi: u.getUTCMinutes(), s: u.getUTCSeconds(), ms: u.getUTCMilliseconds() };
+  }
+
+  /** Midnight starting the day that contains `ms`, in an offset (or TV-local with null). */
+  function startOfDay(ms, offsetMin) {
+    if (offsetMin === null || offsetMin === undefined) {
+      var d = new Date(ms);
+      d.setHours(0, 0, 0, 0);
+      return d.getTime();
+    }
+    var shifted = ms + offsetMin * 60000;
+    return shifted - (((shifted % 86400000) + 86400000) % 86400000) - offsetMin * 60000;
+  }
+
+  function addDays(ms, n, offsetMin) {
+    if (offsetMin === null || offsetMin === undefined) {
+      var d = new Date(ms);
+      d.setDate(d.getDate() + n);
+      return d.getTime();
+    }
+    return ms + n * 86400000;
+  }
+
+  /**
+   * The midnight to aim for when looping: the nearest one, so the loop's phase
+   * never changes during the party (it switches to the next night at noon).
+   * offsetMin: a fixed time zone, or null/undefined for the TV's own.
+   */
+  function nearestMidnight(nowMs, offsetMin) {
+    var today = startOfDay(nowMs, offsetMin);
+    return zonedParts(nowMs, offsetMin).h >= 12 ? addDays(today, 1, offsetMin) : today;
+  }
+
+  // ── Midnight around the world ───────────────────────────────────────────
+
+  /** Every zone's New Year's midnight within [fromMs, toMs], earliest first. */
+  function worldMidnights(fromMs, toMs) {
+    var y0 = new Date(fromMs).getUTCFullYear(), out = [];
+    for (var y = y0 - 1; y <= y0 + 2; y++) {
+      for (var i = 0; i < ZONES.length; i++) {
+        var at = Date.UTC(y, 0, 1) - ZONES[i].offsetMin * 60000;
+        if (at >= fromMs && at <= toMs) out.push({ zone: ZONES[i], year: y, atMs: at });
+      }
+    }
+    return out.sort(function (a, b) { return a.atMs - b.atMs; });
+  }
+
+  /** World midnights that passed in (prevMs, nowMs] — the ones to celebrate now. */
+  function dueCelebrations(prevMs, nowMs) {
+    if (!(nowMs > prevMs)) return [];
+    return worldMidnights(prevMs + 1, nowMs);
+  }
+
+  /** The next world midnight after nowMs (within 36 h), skipping your own offset. */
+  function nextWorldMidnight(nowMs, homeOffsetMin) {
+    var list = worldMidnights(nowMs + 1, nowMs + 36 * 3600000);
+    for (var i = 0; i < list.length; i++) if (list[i].zone.offsetMin !== homeOffsetMin) return list[i];
+    return null;
   }
 
   /**
@@ -110,17 +207,20 @@
     return nextOccurrence(0, nowMs, anchor, duration);
   }
 
-  /** Next local occurrence of a time of day (keeping one still in its tail). */
-  function nextOccurrence(secondsIntoDay, nowMs, anchor, duration) {
+  /** Next occurrence of a time of day (keeping one still in its tail); offsetMin as nearestMidnight. */
+  function nextOccurrence(secondsIntoDay, nowMs, anchor, duration, offsetMin) {
     var tailMs = Math.max(0, duration - anchor) * 1000;
-    var d = new Date(nowMs);
-    d.setHours(0, 0, 0, 0);
-    var whole = Math.floor(secondsIntoDay);
-    d.setHours(Math.floor(whole / 3600), Math.floor((whole % 3600) / 60), whole % 60,
-               Math.round((secondsIntoDay - whole) * 1000));
-    if (nowMs < d.getTime() + tailMs) return d.getTime();
-    d.setDate(d.getDate() + 1);
-    return d.getTime();
+    var at = startOfDay(nowMs, offsetMin) + Math.round(secondsIntoDay * 1000);
+    if (offsetMin === null || offsetMin === undefined) {
+      // TV-local: build it with Date so a DST change that day is respected.
+      var d = new Date(startOfDay(nowMs, null));
+      var whole = Math.floor(secondsIntoDay);
+      d.setHours(Math.floor(whole / 3600), Math.floor((whole % 3600) / 60), whole % 60,
+                 Math.round((secondsIntoDay - whole) * 1000));
+      at = d.getTime();
+    }
+    if (nowMs < at + tailMs) return at;
+    return addDays(at, 1, offsetMin);
   }
 
   // ── Drift correction ────────────────────────────────────────────────────
@@ -342,6 +442,22 @@
   Settings.prototype.setCustomTarget = function (ms) { this._set('customTarget', ms === null ? null : ms); };
   Settings.prototype.clockCorrection = function () { return this._get('clockCorrection') !== 'off'; };
   Settings.prototype.setClockCorrection = function (on) { this._set('clockCorrection', on ? null : 'off'); };
+  /** Your time zone: a ZONES entry, or null to use the TV's own setting. */
+  Settings.prototype.timeZone = function () { return zoneById(this._get('timeZone')); };
+  Settings.prototype.setTimeZone = function (id) { this._set('timeZone', zoneById(id) ? id : null); };
+  /** The offset to use for your clock and your midnight (null = the TV's own time zone). */
+  Settings.prototype.homeOffsetMin = function () { var z = this.timeZone(); return z ? z.offsetMin : null; };
+
+  function flag(name, dflt) {
+    Settings.prototype[name] = function () { var v = this._get(name); return v === null ? dflt : v === 'on'; };
+    Settings.prototype['set' + name.charAt(0).toUpperCase() + name.slice(1)] = function (on) {
+      this._set(name, on === dflt ? null : on ? 'on' : 'off');
+    };
+  }
+  flag('cornerClock', false);     // the clock in the corner
+  flag('fireworks', true);        // fireworks from the clock at the countdown
+  flag('worldMidnights', true);   // celebrate each time zone's midnight as it passes
+
   /** Manual clock adjustment (ms), added on top of everything else: for matching a clock you trust. */
   Settings.prototype.clockAdjustMs = function () {
     var v = parseFloat(this._get('clockAdjustMs'));
@@ -387,7 +503,7 @@
       if (nowMs < custom + duration * 1000) return { target: custom, anchor: anchor, custom: true };
       this.setCustomTarget(null);
     }
-    return { target: nearestMidnight(nowMs), anchor: anchor, custom: false };
+    return { target: nearestMidnight(nowMs, this.homeOffsetMin()), anchor: anchor, custom: false };
   };
 
   var api = {
@@ -398,6 +514,15 @@
     loopPosition: loopPosition,
     loopDiff: loopDiff,
     nearestMidnight: nearestMidnight,
+    ZONES: ZONES,
+    zoneById: zoneById,
+    offsetLabel: offsetLabel,
+    localOffsetMin: localOffsetMin,
+    zonedParts: zonedParts,
+    startOfDay: startOfDay,
+    worldMidnights: worldMidnights,
+    dueCelebrations: dueCelebrations,
+    nextWorldMidnight: nextWorldMidnight,
     DriftGuard: DriftGuard,
     GUARD: GUARD,
     controlRate: controlRate,

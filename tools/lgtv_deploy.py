@@ -45,7 +45,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 APP_SRC = ROOT / "lgtv"
 APP_FILES = ["appinfo.json", "index.html", "style.css", "icon.png", "largeIcon.png",
-             "keepawake.mp4", "js/core.js", "js/app.js"]
+             "keepawake.mp4", "js/core.js", "js/fireworks.js", "js/app.js",
+             "fonts/fraunces.woff2", "fonts/OFL.txt"]
 DEFAULT_MOVIE = APP_SRC / "movie" / "movie.mp4"
 
 # Paths on the TV (prefixed by --tv-root in tests).
@@ -151,7 +152,7 @@ def build_ipk(app_id: str, anchor: str | None, stamp: str):
     pkg_dir = f"usr/palm/packages/{app_id}/"
     entries = [("usr/", None), ("usr/palm/", None), ("usr/palm/applications/", None),
                ("usr/palm/packages/", None), (app_dir, None), (pkg_dir, None),
-               (app_dir + "js/", None), (app_dir + "movie/", None)]
+               (app_dir + "js/", None), (app_dir + "fonts/", None), (app_dir + "movie/", None)]
     entries += [(app_dir + rel, data) for rel, data in sorted(files.items())]
     pkginfo = json.dumps({"id": app_id, "version": version, "app": app_id}, indent=2).encode()
     entries.append((pkg_dir + "packageinfo.json", pkginfo))

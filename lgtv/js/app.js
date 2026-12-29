@@ -51,6 +51,8 @@
   var pauseEl = $('pause'), statusEl = $('status'), banner = $('banner');
   var pauseClock = $('pauseClock'), pauseClockTime = $('pauseClockTime'), pauseClockNote = $('pauseClockNote');
   var menuEl = $('menu'), menuInfo = $('menuInfo'), menuList = $('menuItems'), anchorInput = $('anchorInput');
+  var cornerClock = $('cornerClock'), ccTime = $('ccTime'), ccNext = $('ccNext'), toast = $('toast');
+  var fireworks = new window.Fireworks($('fireworks'));
 
   var state = 'loading', failMessage = '';
   var ready = false, duration = 0;
@@ -75,6 +77,10 @@
   }
   function now() { return Date.now() + autoCorrectionMs() + settings.clockAdjustMs(); }
   function schedule(t) { return settings.schedule(t === undefined ? now() : t, duration); }
+  /** Calendar parts in your time zone (Settings › Time zone, or the TV's). */
+  function parts(ms) { return C.zonedParts(ms, settings.homeOffsetMin()); }
+  /** Your UTC offset at an instant, in minutes. */
+  function homeOffsetAt(ms) { var o = settings.homeOffsetMin(); return o === null ? C.localOffsetMin(ms) : o; }
 
   // ── Loading ─────────────────────────────────────────────────────────────
   video.addEventListener('loadedmetadata', function () {
@@ -259,6 +265,7 @@
       if (Date.now() - lastDriftCheck >= 1000) { lastDriftCheck = Date.now(); checkDrift(); }
     }
     render(t);
+    if (!rafOn) frame();
   }
   setInterval(tick, 100);
 
@@ -275,6 +282,89 @@
   function resume() { if (state !== 'paused' && state !== 'failed') evaluate(); }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) resume(); });
   document.addEventListener('webOSRelaunch', resume);
+
+  // ── Corner clock, fireworks, midnights around the world ─────────────────
+  var lastCelebrationCheck = null, rafOn = false, clockText = '', toastTimer = null;
+  var PRECISE_BEFORE = 300, PRECISE_AFTER = 60;     // s around the countdown with tenths shown
+
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function cells(str) {
+    return str.split('').map(function (ch) {
+      return (ch >= '0' && ch <= '9') ? '<span class="c">' + ch + '</span>' : '<span class="p">' + ch + '</span>';
+    }).join('');
+  }
+
+  /** Whether the clock should show tenths right now (the last 5 minutes before the countdown). */
+  function precise(t) {
+    if (!ready) return false;
+    var toTarget = (schedule(t).target - t) / 1000;
+    return toTarget <= PRECISE_BEFORE && toTarget >= -PRECISE_AFTER;
+  }
+
+  function renderCornerClock(t) {
+    cornerClock.hidden = !settings.cornerClock() || state === 'loading' || state === 'failed';
+    if (cornerClock.hidden) return;
+    var p = parts(t);
+    var main = two(p.h) + ':' + two(p.mi) + ':' + two(p.s);
+    var text = precise(t) ? main + '.' + Math.floor(p.ms / 100) : main;
+    if (text !== clockText) {
+      clockText = text;
+      ccTime.innerHTML = text.length > 8 ? cells(main) + '<span class="t">' + cells('.' + text.slice(9)) + '</span>' : cells(main);
+    }
+    var next = settings.worldMidnights() ? C.nextWorldMidnight(t, homeOffsetAt(t)) : null;
+    var line = next ? 'next: midnight in ' + next.zone.name + ' in ' + C.formatTimecode((next.atMs - t) / 1000, 0) : '';
+    if (ccNext.textContent !== line) ccNext.textContent = line;
+  }
+
+  /** Where rockets leave from: the clock if it's showing, else the bottom right corner. */
+  function launchPoint() {
+    if (!cornerClock.hidden) {
+      var r = ccTime.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height * 0.2 };
+    }
+    return { x: window.innerWidth * 0.82, y: window.innerHeight * 0.95 };
+  }
+
+  function showToast(text) {
+    toast.textContent = text;
+    toast.className = 'on';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.className = ''; }, 9000);
+  }
+
+  /** Your countdown: the big show. */
+  function celebrateHome() {
+    if (settings.cornerClock()) showToast('Happy New Year!');
+    if (settings.fireworks()) fireworks.show(launchPoint(), true);
+  }
+
+  /** Another place's midnight: a small burst and its name. */
+  function celebrateWorld(name) {
+    if (!settings.cornerClock() && !settings.fireworks()) return;
+    if (settings.cornerClock()) showToast('Happy New Year, ' + name + '!');
+    if (settings.fireworks()) fireworks.show(launchPoint(), false);
+  }
+
+  function checkCelebrations(t) {
+    var prev = lastCelebrationCheck;
+    lastCelebrationCheck = t;
+    if (prev === null || !ready || t - prev > 5000 || t <= prev) return;   // skip on wake-up or clock changes
+    var s = schedule(t);
+    if (prev < s.target && s.target <= t) celebrateHome();
+    if (!settings.worldMidnights()) return;
+    C.dueCelebrations(prev, t).forEach(function (ev) {
+      if (ev.zone.offsetMin !== homeOffsetAt(ev.atMs)) celebrateWorld(ev.zone.name);
+    });
+  }
+
+  /** Every frame while tenths are showing (so they're current), else from tick(). */
+  function frame() {
+    rafOn = false;
+    var t = now();
+    checkCelebrations(t);
+    renderCornerClock(t);
+    if (settings.cornerClock() && precise(t)) { rafOn = true; window.requestAnimationFrame(frame); }
+  }
 
   // ── Controls ────────────────────────────────────────────────────────────
   function togglePlayPause() {
@@ -335,7 +425,7 @@
       left: function () { rehearsalTod = (rehearsalTod + 86400 - 900) % 86400; },
       right: function () { rehearsalTod = (rehearsalTod + 900) % 86400; },
       act: function () {
-        settings.setCustomTarget(C.nextOccurrence(rehearsalTod, now(), settings.anchor(), duration));
+        settings.setCustomTarget(C.nextOccurrence(rehearsalTod, now(), settings.anchor(), duration, settings.homeOffsetMin()));
         closeMenu(); targetChanged();
       } });
     if (settings.customTarget() !== null) {
@@ -353,6 +443,20 @@
     list.push({ label: 'Clock adjust (\u25C0\u25B6 1 s, OK resets)', value: fmtAdjust(settings.clockAdjustMs()) + '  \u25C0\u25B6',
       left: function () { adjustClock(-1000); }, right: function () { adjustClock(1000); },
       act: function () { adjustClock(-settings.clockAdjustMs()); } });
+    list.push({ label: 'Corner clock', value: settings.cornerClock() ? 'on' : 'off',
+      act: function () { settings.setCornerClock(!settings.cornerClock()); clockText = ''; } });
+    list.push({ label: 'Fireworks at the countdown', value: settings.fireworks() ? 'on' : 'off',
+      act: function () { settings.setFireworks(!settings.fireworks()); } });
+    var tz = settings.timeZone();
+    list.push({ label: 'Time zone (\u25C0\u25B6)', value: (tz ? tz.name + ', ' + C.offsetLabel(tz.offsetMin)
+        : 'TV setting, ' + C.offsetLabel(C.localOffsetMin(now()))) + '  \u25C0\u25B6',
+      left: function () { stepZone(-1); }, right: function () { stepZone(1); }, act: function () { stepZone(1); } });
+    list.push({ label: 'Midnights around the world', value: settings.worldMidnights() ? 'on' : 'off',
+      act: function () { settings.setWorldMidnights(!settings.worldMidnights()); } });
+    list.push({ label: 'Preview: fireworks', act: function () { closeMenu(); celebrateHome(); } });
+    list.push({ label: 'Preview: a midnight elsewhere', act: function () {
+      closeMenu(); var n = C.nextWorldMidnight(now(), homeOffsetAt(now())); celebrateWorld(n ? n.zone.name : 'Tokyo');
+    } });
     list.push({ label: 'Speed correction', value: guard.rateWorks === false ? 'off' : guard.rateWorks ? 'on' : 'testing',
       act: function () {
         if (guard.rateWorks === false) { guard.rateWorks = null; settings.setRateWorks(null); rateProbed = false; }
@@ -389,6 +493,16 @@
     var item = list[Math.min(menuIndex, list.length - 1)];
     if (item && item.act) item.act();
     renderMenu();
+  }
+
+  /** ◀▶ through: TV setting, then the zones east to west. */
+  function stepZone(dir) {
+    var ids = [null].concat(C.ZONES.map(function (z) { return z.id; }));
+    var cur = settings.timeZone(), i = ids.indexOf(cur ? cur.id : null);
+    settings.setTimeZone(ids[(i + dir + ids.length) % ids.length]);
+    clockText = '';
+    lastCelebrationCheck = null;      // the target moved: don't celebrate the jump
+    targetChanged();
   }
 
   function fmtAdjust(ms) {
@@ -461,12 +575,11 @@
 
   // ── Rendering ───────────────────────────────────────────────────────────
   function clockStr(ms, withDay) {
-    var d = new Date(ms);
-    function p(n) { return (n < 10 ? '0' : '') + n; }
-    var s = p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
-    if (!withDay) return s + '.' + Math.floor(d.getMilliseconds() / 100);
-    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + d.getDate() + ' ' +
-      ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()] + ' ' + s;
+    var d = parts(ms);
+    var s = two(d.h) + ':' + two(d.mi) + ':' + two(d.s);
+    if (!withDay) return s + '.' + Math.floor(d.ms / 100);
+    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.wd] + ' ' + d.d + ' ' +
+      ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.mo] + ' ' + s;
   }
 
   function clockLine() {
@@ -506,9 +619,8 @@
     // Paused: show the app's own clock to the second, to hold against a clock you trust.
     pauseClock.hidden = state !== 'paused';
     if (state === 'paused') {
-      var d = new Date(t);
-      var two = function (n) { return (n < 10 ? '0' : '') + n; };
-      pauseClockTime.textContent = two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+      var d = parts(t);
+      pauseClockTime.textContent = two(d.h) + ':' + two(d.mi) + ':' + two(d.s);
       var parts = [];
       var auto = autoCorrectionMs();
       parts.push(auto ? 'TV clock ' + (auto > 0 ? '+' : '\u2212') + (Math.abs(auto) / 1000).toFixed(2) +
@@ -550,6 +662,9 @@
       (guard.rate === 1 ? '1.000' : guard.rate.toFixed(3)) + (guard.rateWorks ? '   correction on' : '   correction being tested')));
     rows.push(row('re-syncs', guard.resyncs + ' mid-play   start delay ' + Math.round(playLatencyMs) + ' ms   keyframe gap ' + keyGap.toFixed(1) + ' s'));
     rows.push(row('stalls', stalls + (lastStallAt ? '   last ' + clockStr(lastStallAt) : '')));
+    var zone = settings.timeZone();
+    rows.push(row('time zone', zone ? zone.name + ' (' + C.offsetLabel(zone.offsetMin) + ')'
+      : 'TV setting (' + C.offsetLabel(C.localOffsetMin(t)) + ')'));
     rows.push(row('clock', clockLine() + (settings.clockAdjustMs() ? '; adjusted ' + fmtAdjust(settings.clockAdjustMs()) : '')));
     rows.push(row('state', state));
     return rows.join('\n');
@@ -581,6 +696,7 @@
         li.appendChild(v);
       }
       menuList.appendChild(li);
+      if (i === menuIndex && li.scrollIntoView) { try { li.scrollIntoView({ block: 'nearest' }); } catch (e) { li.scrollIntoView(false); } }
     });
     menuInfo.textContent = menuInfoText(now());
   }
@@ -590,6 +706,9 @@
     state: function () { return state; },
     expected: function () { var t = now(); return C.loopPosition(schedule(t), t, duration); },
     guard: guard,
+    fireworks: fireworks,
+    celebrate: function (name) { if (name) celebrateWorld(name); else celebrateHome(); },
+    appNow: function () { return now(); },
     video: video, settings: settings, clock: clock
   };
 

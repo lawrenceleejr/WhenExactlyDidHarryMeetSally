@@ -278,6 +278,87 @@ test('controller: disableRate (the TV seeked by itself) stops speed changes imme
   assert.strictEqual(new C.DriftGuard(false).rateWorks, false, 'remembered across launches');
 });
 
+// ── Time zones & midnights around the world ───────────────────────────────
+
+test('zone table: unique ids, east to west, plausible offsets', () => {
+  const ids = new Set(C.ZONES.map(z => z.id));
+  assert.strictEqual(ids.size, C.ZONES.length);
+  for (let i = 1; i < C.ZONES.length; i++) assert.ok(C.ZONES[i].offsetMin < C.ZONES[i - 1].offsetMin);
+  assert.strictEqual(C.zoneById('kiritimati').offsetMin, 14 * 60);
+  assert.strictEqual(C.zoneById('baker').offsetMin, -12 * 60);
+  assert.strictEqual(C.zoneById('auckland').offsetMin, 13 * 60, 'NZ summer time on New Year');
+  assert.strictEqual(C.zoneById('sydney').offsetMin, 11 * 60, 'Australian summer time on New Year');
+  assert.strictEqual(C.zoneById('kathmandu').offsetMin, 5 * 60 + 45);
+  assert.strictEqual(C.zoneById('nowhere'), null);
+  assert.strictEqual(C.offsetLabel(345), 'UTC+05:45');
+  assert.strictEqual(C.offsetLabel(-210), 'UTC\u221203:30');
+});
+
+test('zoned parts and midnights in a fixed time zone (independent of the TV zone)', () => {
+  const t = Date.UTC(2026, 11, 31, 15, 0, 1, 250);          // 00:00:01.25 on Jan 1 in Tokyo
+  assert.deepStrictEqual(C.zonedParts(t, 540), { y: 2027, mo: 0, d: 1, wd: 5, h: 0, mi: 0, s: 1, ms: 250 });
+  assert.strictEqual(C.nearestMidnight(Date.UTC(2026, 11, 31, 10), 540), Date.UTC(2026, 11, 31, 15));   // 19:00 Tokyo → its coming midnight
+  assert.strictEqual(C.nearestMidnight(Date.UTC(2026, 11, 31, 20), 540), Date.UTC(2026, 11, 31, 15));   // 05:00 Tokyo → the one just passed
+  assert.strictEqual(C.nearestMidnight(Date.UTC(2027, 0, 1, 3), -300), Date.UTC(2027, 0, 1, 5));         // 22:00 New York
+  assert.strictEqual(C.startOfDay(Date.UTC(2027, 0, 1, 3), -300), Date.UTC(2026, 11, 31, 5));
+  // null = the TV's own zone (this test runs in America/New_York)
+  assert.strictEqual(C.nearestMidnight(local(2026, 12, 31, 22), null), local(2027, 1, 1));
+});
+
+test('next occurrence of a time of day in a fixed zone', () => {
+  const nine = 21 * 3600;
+  assert.strictEqual(C.nextOccurrence(nine, Date.UTC(2026, 11, 10, 8), 5000, 5760, 540), Date.UTC(2026, 11, 10, 12));
+  assert.strictEqual(C.nextOccurrence(nine, Date.UTC(2026, 11, 10, 13), 5000, 5760, 540), Date.UTC(2026, 11, 11, 12));
+});
+
+test('world midnights: every zone once, from Kiritimati to Baker Island', () => {
+  const list = C.worldMidnights(Date.UTC(2026, 11, 31), Date.UTC(2027, 0, 2));
+  assert.strictEqual(list.length, C.ZONES.length);
+  assert.strictEqual(list[0].zone.id, 'kiritimati');
+  assert.strictEqual(list[0].atMs, Date.UTC(2026, 11, 31, 10));
+  assert.strictEqual(list.find(e => e.zone.id === 'tokyo').atMs, Date.UTC(2026, 11, 31, 15));
+  assert.strictEqual(list.find(e => e.zone.id === 'kathmandu').atMs, Date.UTC(2026, 11, 31, 18, 15));
+  assert.strictEqual(list.find(e => e.zone.id === 'newyork').atMs, Date.UTC(2027, 0, 1, 5));
+  assert.strictEqual(list[list.length - 1].zone.id, 'baker');
+  assert.ok(list.every(e => e.year === 2027));
+});
+
+test('due celebrations: only what passed since the last check', () => {
+  const tokyo = Date.UTC(2026, 11, 31, 15);
+  assert.deepStrictEqual(C.dueCelebrations(tokyo - 100, tokyo).map(e => e.zone.id), ['tokyo']);
+  assert.deepStrictEqual(C.dueCelebrations(tokyo, tokyo + 100), []);       // not twice
+  assert.deepStrictEqual(C.dueCelebrations(tokyo - 200, tokyo - 100), []);
+  assert.deepStrictEqual(C.dueCelebrations(tokyo + 5, tokyo - 5), []);      // clock went backwards
+});
+
+test('next world midnight skips your own time zone', () => {
+  const before = Date.UTC(2027, 0, 1, 4, 59);                       // a minute before New York's midnight
+  assert.strictEqual(C.nextWorldMidnight(before, 0).zone.id, 'newyork');
+  assert.strictEqual(C.nextWorldMidnight(before, -300).zone.id, 'chicago');
+  assert.strictEqual(C.nextWorldMidnight(Date.UTC(2027, 0, 1, 13), -300), null, 'nothing left until next year');
+});
+
+test('settings: time zone and display options', () => {
+  const st = new C.Settings(fakeStorage());
+  assert.strictEqual(st.timeZone(), null);
+  assert.strictEqual(st.homeOffsetMin(), null);
+  st.setTimeZone('tokyo');
+  assert.strictEqual(st.timeZone().name, 'Tokyo');
+  assert.strictEqual(st.homeOffsetMin(), 540);
+  st.setTimeZone('atlantis');
+  assert.strictEqual(st.timeZone(), null, 'unknown ids fall back to the TV setting');
+  assert.strictEqual(st.cornerClock(), false);
+  assert.strictEqual(st.fireworks(), true);
+  assert.strictEqual(st.worldMidnights(), true);
+  st.setCornerClock(true); st.setFireworks(false); st.setWorldMidnights(false);
+  assert.strictEqual(st.cornerClock(), true);
+  assert.strictEqual(st.fireworks(), false);
+  assert.strictEqual(st.worldMidnights(), false);
+  // Your midnight follows the chosen zone.
+  st.setTimeZone('tokyo');
+  assert.strictEqual(st.schedule(Date.UTC(2026, 11, 31, 10), 5760).target, Date.UTC(2026, 11, 31, 15));
+});
+
 test('settings survive a throwing storage', () => {
   const st = new C.Settings({ getItem() { throw new Error('x'); }, setItem() { throw new Error('x'); }, removeItem() { throw new Error('x'); } });
   st.setAnchor(10);
