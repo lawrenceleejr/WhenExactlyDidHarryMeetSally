@@ -14,6 +14,7 @@
 //   2. pause → wait → resume jumps ahead and is in sync;
 //   3. it stays in sync, with no seek loop;
 //   4. the settings menu opens/closes and ◀▶ nudges the anchor;
+//   4b. paused, it shows the app's clock to the second, and Clock adjust moves it;
 //   5. a missing first movie path falls back to the next one;
 //   6. at the end of the movie it goes round again, in sync;
 //   7. (tv) if speed corrections are tried on a player whose speed changes
@@ -130,6 +131,40 @@ async function suite(browser, mode) {
     s = await sample(page);
     const pausedAt = s.actual;
     check(mode, 'pause holds the frame', s.state === 'paused' && s.paused, `state=${s.state}`);
+
+    // Paused: the app's clock, to the second. Compare with this machine's clock (no correction in tests).
+    const clockVsReal = () => page.evaluate(() => {
+      const [h, m, sec] = document.getElementById('pauseClockTime').textContent.split(':').map(Number);
+      const d = new Date(); const shown = new Date(d); shown.setHours(h, m, sec, 0);
+      let diff = (shown - d) / 1000; if (diff < -43200) diff += 86400; if (diff > 43200) diff -= 86400;
+      return { visible: !document.getElementById('pauseClock').hidden, diff,
+               text: document.getElementById('pauseClockTime').textContent,
+               note: document.getElementById('pauseClockNote').textContent };
+    });
+    let c = await clockVsReal();
+    check(mode, 'paused: shows the app clock to the second', c.visible && /^\d\d:\d\d:\d\d$/.test(c.text) && c.diff > -1.2 && c.diff <= 0.2,
+      `"${c.text}" (${c.diff.toFixed(2)} s vs real), note "${c.note}"`);
+    await page.screenshot({ path: path.join(work, `${mode}-paused.png`) });
+    // ▼ › Clock adjust › ▶ = +1 s, then OK resets it.
+    await page.keyboard.press('ArrowDown');
+    for (let i = 0; i < 15 && !/Clock adjust/.test(await page.textContent('#menuItems li.focus')); i++) {
+      await page.keyboard.press('ArrowDown');
+    }
+    await page.keyboard.press('ArrowRight');
+    const adj = await page.evaluate(() => window.__midnight.settings.clockAdjustMs());
+    await page.keyboard.press('Escape');
+    c = await clockVsReal();
+    check(mode, 'Clock adjust ▶ moves the app clock 1 s later', adj === 1000 && c.diff > -0.2 && c.diff <= 1.2 && /adjusted \+1 s/.test(c.note),
+      `adjust=${adj} ms, "${c.text}" (${c.diff.toFixed(2)} s vs real), note "${c.note}"`);
+    await page.keyboard.press('ArrowDown');
+    for (let i = 0; i < 15 && !/Clock adjust/.test(await page.textContent('#menuItems li.focus')); i++) {
+      await page.keyboard.press('ArrowDown');
+    }
+    await page.keyboard.press('Enter');          // OK on Clock adjust → reset
+    await page.keyboard.press('Escape');
+    const reset = await page.evaluate(() => window.__midnight.settings.clockAdjustMs());
+    check(mode, 'OK on Clock adjust resets it', reset === 0, `adjust=${reset}`);
+    s = await sample(page);
 
     await page.waitForTimeout(400);
     await page.keyboard.press('Enter');          // OK → resume, jumping ahead

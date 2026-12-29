@@ -312,6 +312,15 @@
   Settings.prototype.setCustomTarget = function (ms) { this._set('customTarget', ms === null ? null : ms); };
   Settings.prototype.clockCorrection = function () { return this._get('clockCorrection') !== 'off'; };
   Settings.prototype.setClockCorrection = function (on) { this._set('clockCorrection', on ? null : 'off'); };
+  /** Manual clock adjustment (ms), added on top of everything else: for matching a clock you trust. */
+  Settings.prototype.clockAdjustMs = function () {
+    var v = parseFloat(this._get('clockAdjustMs'));
+    return isFinite(v) ? v : 0;
+  };
+  Settings.prototype.setClockAdjustMs = function (ms) {
+    ms = Math.round(ms);
+    this._set('clockAdjustMs', ms === 0 ? null : ms);
+  };
 
   /** Learned: how late play() really starts on this TV (ms). */
   Settings.prototype.playLatencyMs = function () {

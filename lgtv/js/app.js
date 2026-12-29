@@ -46,6 +46,7 @@
   var video = $('movie'), keepawake = $('keepawake');
   var cardTitle = $('cardTitle'), cardSub = $('cardSub'), cardNote = $('cardNote'), card = $('card');
   var pauseEl = $('pause'), statusEl = $('status'), banner = $('banner');
+  var pauseClock = $('pauseClock'), pauseClockTime = $('pauseClockTime'), pauseClockNote = $('pauseClockNote');
   var menuEl = $('menu'), menuInfo = $('menuInfo'), menuList = $('menuItems'), anchorInput = $('anchorInput');
 
   var state = 'loading', failMessage = '';
@@ -63,10 +64,12 @@
   var clock = { sample: null, status: 'pending', source: '' };
 
   /** Wall clock, optionally corrected against internet time. */
-  function now() {
+  /** The app's clock: the TV's, plus internet-time correction (if any), plus your manual adjustment. */
+  function autoCorrectionMs() {
     var s = clock.sample;
-    return Date.now() + (s && settings.clockCorrection() && C.shouldApply(s) ? s.offset : 0);
+    return s && settings.clockCorrection() && C.shouldApply(s) ? s.offset : 0;
   }
+  function now() { return Date.now() + autoCorrectionMs() + settings.clockAdjustMs(); }
   function schedule(t) { return settings.schedule(t === undefined ? now() : t, duration); }
 
   // ── Loading ─────────────────────────────────────────────────────────────
@@ -284,6 +287,9 @@
       list.push({ label: 'Reset anchor to built-in (' + C.formatTimecode(C.parseTimecode(C.DEFAULT_ANCHOR), 2) + ')',
         act: function () { settings.resetAnchor(); targetChanged(); } });
     }
+    list.push({ label: 'Clock adjust (\u25C0\u25B6 1 s, OK resets)', value: fmtAdjust(settings.clockAdjustMs()) + '  \u25C0\u25B6',
+      left: function () { adjustClock(-1000); }, right: function () { adjustClock(1000); },
+      act: function () { adjustClock(-settings.clockAdjustMs()); } });
     list.push({ label: 'Gentle speed corrections', value: guard.rateWorks === false ? 'off' : guard.rateWorks ? 'on' : 'trying',
       act: function () {
         if (guard.rateWorks === false) { guard.rateWorks = null; settings.setRateWorks(null); }
@@ -320,6 +326,16 @@
     var item = list[Math.min(menuIndex, list.length - 1)];
     if (item && item.act) item.act();
     renderMenu();
+  }
+
+  function fmtAdjust(ms) {
+    if (ms === 0) return 'none';
+    return (ms > 0 ? '+' : '\u2212') + (Math.abs(ms) / 1000).toFixed(Math.abs(ms) % 1000 ? 1 : 0) + ' s';
+  }
+
+  function adjustClock(deltaMs) {
+    settings.setClockAdjustMs(settings.clockAdjustMs() + deltaMs);
+    targetChanged();     // paused: just redraw the clock; playing: re-sync to the adjusted time
   }
 
   function adjustAnchor(delta) {
@@ -424,6 +440,21 @@
       cardTitle.textContent = 'Can’t play'; cardSub.textContent = ''; cardNote.textContent = failMessage;
     }
 
+    // Paused: show the app's own clock to the second, to hold against a clock you trust.
+    pauseClock.hidden = state !== 'paused';
+    if (state === 'paused') {
+      var d = new Date(t);
+      var two = function (n) { return (n < 10 ? '0' : '') + n; };
+      pauseClockTime.textContent = two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+      var parts = [];
+      var auto = autoCorrectionMs();
+      parts.push(auto ? 'TV clock ' + (auto > 0 ? '+' : '\u2212') + (Math.abs(auto) / 1000).toFixed(2) +
+        ' s from ' + clock.source : (clock.sample ? 'TV clock agrees with ' + clock.source : 'TV clock (not checked online)'));
+      if (settings.clockAdjustMs()) parts.push('adjusted ' + fmtAdjust(settings.clockAdjustMs()));
+      parts.push('wrong? \u25BC \u203A Clock adjust');
+      pauseClockNote.textContent = parts.join('  \u00B7  ');
+    }
+
     statusEl.hidden = !overlay;
     if (overlay) statusEl.textContent = statusText(t);
     if (menuOpen) menuInfo.textContent = menuInfoText(t);
@@ -454,7 +485,7 @@
     }
     rows.push(row('speed nudges', guard.rateWorks === null ? 'untested' : guard.rateWorks ? 'on (they work here)' : 'off'));
     rows.push(row('re-syncs', guard.resyncs + '   start delay ' + Math.round(playLatencyMs) + ' ms'));
-    rows.push(row('clock', clockLine()));
+    rows.push(row('clock', clockLine() + (settings.clockAdjustMs() ? '; adjusted ' + fmtAdjust(settings.clockAdjustMs()) : '')));
     rows.push(row('state', state));
     return rows.join('\n');
   }

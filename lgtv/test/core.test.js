@@ -142,6 +142,17 @@ test('settings: test target expires one full loop after its countdown, back to t
   assert.ok(!b.custom);
 });
 
+test('settings: manual clock adjustment', () => {
+  const st = new C.Settings(fakeStorage());
+  assert.strictEqual(st.clockAdjustMs(), 0);
+  st.setClockAdjustMs(2000.4);
+  assert.strictEqual(st.clockAdjustMs(), 2000);
+  st.setClockAdjustMs(-1000);
+  assert.strictEqual(st.clockAdjustMs(), -1000);
+  st.setClockAdjustMs(0);
+  assert.strictEqual(st.storage.getItem('midnight.clockAdjustMs'), null, 'zero clears it');
+});
+
 test('settings remember learned TV behaviour', () => {
   const st = new C.Settings(fakeStorage());
   assert.strictEqual(st.playLatencyMs(), 0);

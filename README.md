@@ -173,12 +173,20 @@ During a test countdown, a small note in the corner says so.
 | **▼** or RED | settings (see below) |
 | **BACK** | closes the readout or settings. It never exits the app by accident; use HOME to leave |
 
+**While paused, the app shows its own clock** in large digits, to the
+second. That's the time it's synchronising the movie to: the TV's clock plus
+any internet-time correction. Hold a clock you trust next to it. If they
+disagree, use **▼ › Clock adjust**: ◀▶ shifts the app's clock 1 s at a time,
+and OK resets it. For sub-second fine-tuning, use ◀▶ on Anchor (0.1 s).
+
 The settings menu has:
 - test countdowns in 1, 3 or 10 minutes;
 - a rehearsal at a chosen time of day (◀▶ in 15-minute steps);
 - *Back to midnight*;
 - the anchor: ◀▶ moves the shout 0.1 s later or earlier, and OK lets you type
   the value;
+- *Clock adjust*: shifts the app's clock by whole seconds;
+- *Gentle speed corrections*: off by default on LG TVs;
 - *Correct TV clock from internet time* (on by default).
 
 Test and rehearsal targets switch back to midnight by themselves once that
