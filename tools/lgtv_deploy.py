@@ -454,9 +454,9 @@ class TV:
         _, out = sh.run("date +%s; date +%Z")
         lines = out.split()
         if lines and lines[0].isdigit():
-            skew = int(lines[0]) - time.time()
+            skew = int(round(int(lines[0]) - time.time()))
             zone = lines[1] if len(lines) > 1 else "?"
-            log(f"  TV clock vs this computer: {skew:+.0f} s (1 s resolution), TV time zone {zone}")
+            log(f"  TV clock vs this computer: {skew:+d} s (1 s resolution), TV time zone {zone}")
             if abs(skew) > 5:
                 log("  ! The TV clock looks off. The app corrects small errors from internet time,\n"
                     "    but check Settings › General › Time & Date › Set automatically.")
