@@ -3,6 +3,7 @@
 # the app packaging picks it up.
 #
 #   tools/prepare_movie.sh INPUT                 # LG TV (default): lgtv/movie/movie.mp4
+#   tools/prepare_movie.sh INPUT --tv            # LG, re-encoded to light H.264 with a keyframe every second (recommended)
 #   tools/prepare_movie.sh INPUT --small         # LG, re-encoded to ~1.5 GB HEVC (if the TV is short on space)
 #   tools/prepare_movie.sh INPUT --preview       # tiny 480p copy for fast test installs
 #   tools/prepare_movie.sh INPUT --dest tvos     # Apple TV app: MidnightPlayer/Movie/movie.mp4
@@ -11,12 +12,13 @@
 # the others. Measure the anchor on the file this script writes.
 set -euo pipefail
 
-in="${1:?usage: prepare_movie.sh INPUT [--preview|--small] [--dest lg|tvos]}"; shift
+in="${1:?usage: prepare_movie.sh INPUT [--tv|--preview|--small] [--dest lg|tvos]}"; shift
 mode=full dest=lg
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --preview) mode=preview ;;
     --small)   mode=small ;;
+    --tv)      mode=tv ;;
     --dest)    dest="${2:?--dest needs lg or tvos}"; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -46,6 +48,11 @@ case "$mode" in
   preview)
     vopts=(-vf "scale=-2:480" -c:v libx264 -preset veryfast -crf 28)
     aopts=(-c:a aac -b:a 96k -ac 2) ;;
+  tv)
+    # TV players seek to keyframes; one every second keeps re-syncs short and exact.
+    vopts=(-vf "$scale1080" -c:v libx264 -preset medium -crf 20 -profile:v high -level 4.1 -pix_fmt yuv420p
+           -force_key_frames "expr:gte(t,n_forced*1)")
+    aopts=(-c:a aac -b:a 192k -ac 2) ;;
   small)
     vopts=(-vf "$scale1080" -c:v libx265 -preset medium -crf 24 -tag:v hvc1)
     aopts=(-c:a aac -b:a 160k -ac 2) ;;

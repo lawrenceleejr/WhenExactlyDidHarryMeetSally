@@ -135,21 +135,24 @@
     return { kind: 'nudge', rate: drift > 0 ? 1 - CORRECTION.nudge : 1 + CORRECTION.nudge };
   }
 
-  // ── Drift guard ─────────────────────────────────────────────────────────
+  // ── Drift controller ────────────────────────────────────────────────────
   //
-  // TV players are not desktop browsers: seeks may land on the keyframe before
-  // the requested time, changing playbackRate may be ignored or may itself
-  // restart from a keyframe, and currentTime can be noisy. So the guard:
-  //   * ignores the first seconds after every (re)start, then uses the median of
-  //     the last 3 readings;
-  //   * nudges speed ±5 % for small errors, but checks it actually helps, and
-  //     gives up on speed changes for good if it doesn't;
-  //   * re-syncs (seek-ahead, see app.js) only for big errors, and never in a
-  //     loop: each re-sync that doesn't stick doubles the wait before the next.
+  // Keeps playback locked to the clock WITHOUT seeking mid-scene:
+  //   * speed follows the measured drift continuously (proportional control):
+  //       rate = 1 − Kp·drift, capped at ±4 %, in 0.5 % steps
+  //     so a 0.2 s error is worked off in ~10 s, inaudibly (pitch is preserved);
+  //   * it checks that speed changes really move the picture, and turns them off
+  //     for good if they don't (the app also tests them safely at each start);
+  //   * it seeks only in an emergency — 2 s off, persistently — and then at most
+  //     once every 5 minutes (doubling). Everything else waits for the next
+  //     natural re-sync point: a resume after pause, or the start of a repeat.
+  //   * it ignores the first seconds after every (re)start and uses the median of
+  //     the last 5 readings, so a noisy reading never triggers anything.
 
   var GUARD = {
-    settleMs: 2500, deadband: 0.06, noRateResync: 0.25, jumpThreshold: 1.0, nudge: 0.05,
-    minJumpGapMs: 10000, maxJumpGapMs: 120000, rateTrialMs: 8000
+    settleMs: 2500, deadband: 0.03, kp: 0.1, maxRate: 0.04, rateStep: 0.005,
+    emergency: 2.0, emergencyReadings: 5, minEmergencyGapMs: 300000, maxEmergencyGapMs: 1800000,
+    trialCorrection: 0.25, advise: 0.3
   };
 
   function median(xs) {
@@ -158,11 +161,22 @@
     return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
   }
 
+  /** The speed to play at for a given drift (s, positive = ahead), or 1 inside the deadband. */
+  function controlRate(drift) {
+    if (Math.abs(drift) < GUARD.deadband) return 1;
+    var r = 1 - GUARD.kp * drift;
+    r = Math.max(1 - GUARD.maxRate, Math.min(1 + GUARD.maxRate, r));
+    r = Math.round(r / GUARD.rateStep) * GUARD.rateStep;
+    return Math.round(r * 1000) / 1000;
+  }
+
   function DriftGuard(rateWorks) {
-    this.rateWorks = rateWorks === undefined ? null : rateWorks;   // null = not known yet
-    this.jumpGapMs = GUARD.minJumpGapMs;
+    this.rateWorks = rateWorks === undefined ? null : rateWorks;   // null = not proven yet
+    this.gapMs = GUARD.minEmergencyGapMs;
     this.lastJumpMs = -Infinity;
     this.resyncs = 0;
+    this.rate = 1;
+    this.advise = false;
     this.restart(-Infinity);
   }
 
@@ -170,59 +184,75 @@
   DriftGuard.prototype.restart = function (nowMs) {
     this.history = [];
     this.settleUntil = nowMs + GUARD.settleMs;
-    this.nudge = null;
     this.awaitingStartError = true;
+    this.rate = 1;
+    this.lastMs = null;
+    this.trial = null;
   };
 
-  /** Speed changes don't work on this player: stop using them. */
+  /** Speed changes don't work on this player: stop using them, for good. */
   DriftGuard.prototype.disableRate = function () {
     this.rateWorks = false;
-    this.nudge = null;
+    this.rate = 1;
+    this.trial = null;
   };
 
   /**
    * drift = actual − expected (s). Returns an action:
    *   {kind:'hold'}  {kind:'ok'}  {kind:'rate', rate}  {kind:'resync'}
    * plus startError (the first settled reading after a start) for latency learning.
+   * After each call, .advise says whether a manual re-sync (pause/play) would help.
    */
   DriftGuard.prototype.update = function (drift, nowMs) {
     if (nowMs < this.settleUntil) return { kind: 'hold' };
-    var extra = {};
-    if (this.awaitingStartError) { this.awaitingStartError = false; extra.startError = drift; }
-    function act(o) { if ('startError' in extra) o.startError = extra.startError; return o; }
+    var self = this;
+    var extra = this.awaitingStartError ? { startError: drift } : null;
+    this.awaitingStartError = false;
+    function act(o) { if (extra) o.startError = extra.startError; return o; }
+
+    var dt = this.lastMs === null ? 0 : Math.min(5, (nowMs - this.lastMs) / 1000);
+    this.lastMs = nowMs;
 
     this.history.push(drift);
-    if (this.history.length > 3) this.history.shift();
+    if (this.history.length > 5) this.history.shift();
     var d = median(this.history);
     var m = Math.abs(d);
 
-    var big = m >= GUARD.jumpThreshold || (this.rateWorks === false && m >= GUARD.noRateResync);
-    if (big) {
-      if (this.history.length < 2) return act({ kind: 'hold' });
-      if (nowMs - this.lastJumpMs < this.jumpGapMs) return act({ kind: 'hold', backoff: true });
-      // A re-sync soon after the previous one means that one didn't stick: back off.
-      this.jumpGapMs = nowMs - this.lastJumpMs < 3 * this.jumpGapMs
-        ? Math.min(this.jumpGapMs * 2, GUARD.maxJumpGapMs) : GUARD.minJumpGapMs;
+    // Emergency only: far off, for long enough to be sure, and rarely.
+    if (m >= GUARD.emergency && this.history.length >= GUARD.emergencyReadings &&
+        nowMs - this.lastJumpMs >= this.gapMs) {
+      this.gapMs = nowMs - this.lastJumpMs < 3 * this.gapMs
+        ? Math.min(this.gapMs * 2, GUARD.maxEmergencyGapMs) : GUARD.minEmergencyGapMs;
       this.lastJumpMs = nowMs;
       this.resyncs++;
+      this.advise = false;
       return act({ kind: 'resync' });
     }
-    if (m < GUARD.deadband) {
-      var was = this.nudge !== null;
-      this.nudge = null;
-      return act(was ? { kind: 'rate', rate: 1 } : { kind: 'ok' });
-    }
-    if (this.rateWorks === false) return act({ kind: 'ok' });   // small error we can't fix gently: live with it
 
-    var rate = d > 0 ? 1 - GUARD.nudge : 1 + GUARD.nudge;
-    if (!this.nudge || this.nudge.rate !== rate) {
-      this.nudge = { since: nowMs, startAbs: m, rate: rate };
-    } else if (this.rateWorks === null && nowMs - this.nudge.since >= GUARD.rateTrialMs) {
-      var expected = GUARD.nudge * (nowMs - this.nudge.since) / 1000;
-      if (this.nudge.startAbs - m >= 0.4 * expected) this.rateWorks = true;
-      else { this.disableRate(); return act({ kind: 'rate', rate: 1 }); }
+    if (this.rateWorks === false) {
+      this.advise = m >= GUARD.advise;
+      return act({ kind: 'ok' });
     }
-    return act({ kind: 'rate', rate: rate });
+
+    // Proving speed changes work: commanded correction vs. what actually happened.
+    if (this.trial) {
+      this.trial.commanded += (this.rate - 1) * dt;
+      if (Math.abs(this.trial.commanded) >= GUARD.trialCorrection) {
+        var achieved = d - this.trial.startDrift;   // playing faster (commanded > 0) raises drift toward 0
+        if (this.rateWorks === null) {
+          if (achieved / this.trial.commanded >= 0.4) this.rateWorks = true;
+          else { this.disableRate(); this.advise = m >= GUARD.advise; return act({ kind: 'rate', rate: 1 }); }
+        }
+        this.trial = null;
+      }
+    } else if (this.rateWorks === null && m >= GUARD.deadband) {
+      this.trial = { startDrift: d, commanded: 0 };
+    }
+
+    var r = controlRate(d);
+    this.advise = false;
+    if (r !== self.rate) { self.rate = r; return act({ kind: 'rate', rate: r }); }
+    return act({ kind: 'ok' });
   };
 
   // ── Clock check against internet time ───────────────────────────────────
@@ -329,18 +359,22 @@
   };
   Settings.prototype.setPlayLatencyMs = function (ms) { this._set('playLatencyMs', Math.round(ms)); };
   /**
-   * Gentle speed corrections: true (they work), false (off), null (try them and see).
-   * Never chosen ⇒ off on webOS TVs (their players may restart from a keyframe
-   * when the speed changes), try elsewhere.
+   * Speed correction: true (proven to work), false (off), null (not proven yet:
+   * the app tests it safely — muted and hidden — at the next start).
    */
-  Settings.prototype.rateWorks = function (isTV) {
+  Settings.prototype.rateWorks = function () {
     var v = this._get('rateWorks');
     if (v === 'yes') return true;
     if (v === 'no') return false;
-    if (v === 'try') return null;
-    return isTV ? false : null;
+    return null;
   };
-  Settings.prototype.setRateWorks = function (v) { this._set('rateWorks', v === null ? 'try' : v ? 'yes' : 'no'); };
+  Settings.prototype.setRateWorks = function (v) { this._set('rateWorks', v === null ? null : v ? 'yes' : 'no'); };
+  /** Learned: the longest gap between keyframes seen on this TV (s) — how far ahead to aim. */
+  Settings.prototype.keyGap = function () {
+    var v = parseFloat(this._get('keyGap'));
+    return isFinite(v) ? v : 0;
+  };
+  Settings.prototype.setKeyGap = function (sec) { this._set('keyGap', Math.round(sec * 100) / 100); };
 
   /**
    * The schedule in force: the nearest midnight. A test/rehearsal target
@@ -366,6 +400,7 @@
     nearestMidnight: nearestMidnight,
     DriftGuard: DriftGuard,
     GUARD: GUARD,
+    controlRate: controlRate,
     movieStart: movieStart,
     phase: phase,
     nextMidnight: nextMidnight,

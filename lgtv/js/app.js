@@ -4,12 +4,15 @@
  * The movie plays on repeat, timed so that the repeat playing at midnight hits
  * the crowd's "Happy New Year!" exactly at 00:00:00.
  *
- * Every event — launch, play after pause, returning to the app, a changed
- * setting, the end of a repeat — is handled the same way: seek a little AHEAD
- * of where the movie should be, read back where the TV actually landed (TV
- * players often snap to a keyframe), hold that frame until the clock reaches
- * it, then press play. A drift guard (core.js) trims small errors and never
- * re-seeks in a loop.
+ * Every (re)start — launch, play after pause, returning to the app, a changed
+ * setting, the end of a repeat — is a "probe start":
+ *   1. seek AHEAD of where the movie should be;
+ *   2. play muted with the picture hidden until the position really advances,
+ *      then pause and read the TRUE position. (LG's player reports the exact
+ *      seek target, then actually plays from the keyframe before it.)
+ *   3. hold until the clock reaches that position, then play with sound.
+ * While playing, a proportional speed controller (core.js) keeps it locked
+ * without seeking; it seeks mid-scene only in an emergency.
  *
  * Remote:  OK / ▶❚❚  pause, or resume (jumping ahead to stay on time)
  *          ▲ / BLUE  status readout          ▼ / RED  settings
@@ -54,10 +57,11 @@
   var generation = 0;            // bumped on every pause/seek; stale callbacks check it
   var pausedAt = null, startingSince = 0, lastToggle = 0, lastDriftCheck = 0;
   var lastDrift = null;
-  var isTV = /Web0S|webOS/i.test(navigator.userAgent);
-  var guard = new C.DriftGuard(settings.rateWorks(isTV));
+  var guard = new C.DriftGuard(settings.rateWorks());
   var playLatencyMs = settings.playLatencyMs();   // learned: how late play() starts on this TV
-  var lastSeek = null, syncPlayAt = null, ourSeek = false;
+  var keyGap = settings.keyGap();                 // learned: longest keyframe gap seen
+  var lastSeek = null, syncPlayAt = null, ourSeek = false, rateProbed = false;
+  var stalls = 0, lastStallAt = null;
   var MAX_LEAD = 30;                              // s; covers keyframes up to ~30 s apart
   var overlay = false, menuOpen = false, menuIndex = 0, editingAnchor = false;
   var rehearsalTod = 21 * 3600;
@@ -106,6 +110,10 @@
       settings.setRateWorks(false);
     }
   });
+  // Log stalls (the player running out of decoded frames) for the status readout.
+  function onStall() { if (state === 'playing') { stalls++; lastStallAt = Date.now(); } }
+  video.addEventListener('waiting', onStall);
+  video.addEventListener('stalled', onStall);
   loadCandidate();
 
   function fail(msg) { failMessage = msg; generation++; setState('failed'); }
@@ -120,46 +128,100 @@
     try { if (video.playbackRate !== r) video.playbackRate = r; } catch (e) { /* unsupported */ }
   }
 
-  /**
-   * Seek `lead` s ahead of where the movie should be, see where the TV really
-   * landed, and start playback at the moment the clock reaches that frame.
-   * If it landed behind (keyframe snapping), aim further ahead and try again.
-   */
+  function showPicture(on) {
+    video.style.visibility = on ? 'visible' : 'hidden';
+    video.muted = !on;
+  }
+
+  /** Probe start: see the module comment. */
   function syncStart(lead) {
     generation++;
     var gen = generation;
     video.pause();
     if (guard.rateWorks !== false) setRate(1);
     syncPlayAt = null;
+    lead = Math.max(lead, keyGap + 1);
 
     var t = now();
     var target = C.loopPosition(schedule(t), t + lead * 1000, duration);
+    if (duration - target < 2) target = 0;         // too close to the end: start the next repeat
     setState('starting');
     startingSince = Date.now();
+    showPicture(false);
     var onSeeked = function () {
       video.removeEventListener('seeked', onSeeked);
       ourSeek = false;
       if (gen !== generation) return;
-      var landed = video.currentTime;
-      var tn = now();
-      var ahead = C.loopDiff(landed, C.loopPosition(schedule(tn), tn, duration), duration);
-      lastSeek = { asked: target, landed: landed, wait: ahead };
-      var playIn = ahead * 1000 - playLatencyMs;
-      if (playIn < 10) {
-        if (lead < MAX_LEAD) syncStart(Math.min(MAX_LEAD, lead * 2 + Math.max(0, -ahead) + 1));
-        else startPlayback(gen);        // can't land ahead; play and let the guard cope
-        return;
-      }
-      syncPlayAt = Date.now() + playIn;
-      setTimeout(function () { startPlayback(gen); }, playIn);
+      probe(gen, function (truePos) {
+        var tn = now();
+        var ahead = C.loopDiff(truePos, C.loopPosition(schedule(tn), tn, duration), duration);
+        lastSeek = { asked: target, landed: truePos, wait: ahead };
+        var playIn = ahead * 1000 - playLatencyMs;
+        if (playIn < 30) {
+          // Really started behind the target: remember how far back keyframes can be, aim further ahead.
+          var back = C.loopDiff(target, truePos, duration);
+          if (back > keyGap) { keyGap = Math.min(MAX_LEAD, back); settings.setKeyGap(keyGap); }
+          if (lead < MAX_LEAD) syncStart(Math.min(MAX_LEAD, Math.max(lead * 2, keyGap + 1.5) + Math.max(0, -ahead)));
+          else startPlayback(gen);       // can't land ahead; play and let the controller cope
+          return;
+        }
+        syncPlayAt = Date.now() + playIn;
+        setTimeout(function () { startPlayback(gen); }, playIn);
+      });
     };
     video.addEventListener('seeked', onSeeked);
     ourSeek = true;
     video.currentTime = target;
   }
 
+  /**
+   * Play (muted, hidden) until the position genuinely advances, then pause and
+   * report the true position. The first time, also test speed changes here,
+   * where a misbehaving TV can't be seen or heard.
+   */
+  function probe(gen, done) {
+    var foreignSeek = false;
+    var onSeeking = function () { if (!ourSeek) foreignSeek = true; };
+    video.addEventListener('seeking', onSeeking);
+    var p = video.play();
+    if (p && p.catch) p.catch(function () {});
+    var t0 = Date.now(), last = null, advanced = 0, phase = 'run', rateT0 = 0, prev = 0, wentBack = false;
+    var iv = setInterval(function () {
+      if (gen !== generation) { cleanup(); return; }
+      var c = video.currentTime;
+      if (phase === 'run') {
+        if (!video.paused && last !== null && c > last + 0.001 && c - last < 1) advanced++;
+        last = c;
+        if (advanced >= 2) {
+          if (guard.rateWorks === null && !rateProbed) {
+            rateProbed = true; phase = 'rate'; rateT0 = Date.now(); prev = c; foreignSeek = false;
+            setRate(1.03);
+          } else finish();
+        } else if (Date.now() - t0 > 6000) finish();
+      } else {
+        if (c < prev - 0.2) wentBack = true;
+        prev = c;
+        if (Date.now() - rateT0 >= 500) {
+          if (wentBack || foreignSeek || Math.abs(video.playbackRate - 1.03) > 0.001) {
+            guard.disableRate();
+            settings.setRateWorks(false);
+          }
+          try { video.playbackRate = 1; } catch (e) { /* ignore */ }
+          finish();
+        }
+      }
+    }, 40);
+    function cleanup() { clearInterval(iv); video.removeEventListener('seeking', onSeeking); }
+    function finish() {
+      cleanup();
+      video.pause();
+      setTimeout(function () { if (gen === generation) done(video.currentTime); }, 60);
+    }
+  }
+
   function startPlayback(gen) {
     if (gen !== generation) return;
+    showPicture(true);
     var p = video.play();
     if (p && p.catch) p.catch(function (e) {
       if (gen === generation && e && e.name !== 'AbortError') fail('Playback was blocked: ' + e.message);
@@ -182,8 +244,8 @@
       playLatencyMs = Math.max(0, Math.min(1500, playLatencyMs - a.startError * 1000 * 0.8));
       settings.setPlayLatencyMs(playLatencyMs);
     }
-    if (guard.rateWorks !== null && guard.rateWorks !== settings.rateWorks(isTV)) settings.setRateWorks(guard.rateWorks);
-    if (a.kind === 'rate') setRate(a.rate);
+    if (guard.rateWorks !== null && guard.rateWorks !== settings.rateWorks()) settings.setRateWorks(guard.rateWorks);
+    if (a.kind === 'rate' && (guard.rateWorks !== false || a.rate === 1)) setRate(a.rate);
     else if (a.kind === 'resync') syncStart(0.5);
   }
 
@@ -223,6 +285,7 @@
       generation++;
       video.pause();
       if (guard.rateWorks !== false) setRate(1);
+      showPicture(true);
       pausedAt = Date.now();
       setState('paused');
     } else if (state === 'paused') {
@@ -290,10 +353,10 @@
     list.push({ label: 'Clock adjust (\u25C0\u25B6 1 s, OK resets)', value: fmtAdjust(settings.clockAdjustMs()) + '  \u25C0\u25B6',
       left: function () { adjustClock(-1000); }, right: function () { adjustClock(1000); },
       act: function () { adjustClock(-settings.clockAdjustMs()); } });
-    list.push({ label: 'Gentle speed corrections', value: guard.rateWorks === false ? 'off' : guard.rateWorks ? 'on' : 'trying',
+    list.push({ label: 'Speed correction', value: guard.rateWorks === false ? 'off' : guard.rateWorks ? 'on' : 'testing',
       act: function () {
-        if (guard.rateWorks === false) { guard.rateWorks = null; settings.setRateWorks(null); }
-        else { guard.disableRate(); settings.setRateWorks(false); setRate(1); }
+        if (guard.rateWorks === false) { guard.rateWorks = null; settings.setRateWorks(null); rateProbed = false; }
+        else { setRate(1); guard.disableRate(); settings.setRateWorks(false); }
       } });
     list.push({ label: 'Correct TV clock from internet time', value: settings.clockCorrection() ? 'on' : 'off',
       act: function () { settings.setClockCorrection(!settings.clockCorrection()); } });
@@ -477,14 +540,16 @@
     ];
     if (state === 'playing' && lastDrift !== null) {
       rows.push(row('drift', (lastDrift >= 0 ? '+' : '') + lastDrift.toFixed(3) + ' s' +
-        (guard.nudge ? '   correcting (speed ' + guard.nudge.rate + ')' : '')));
+        (guard.advise ? '   \u2190 press OK twice (pause, play) to re-sync exactly' : '')));
     }
     if (lastSeek) {
       rows.push(row('last seek', 'asked ' + C.formatTimecode(lastSeek.asked, 2) + ' \u2192 landed ' +
         C.formatTimecode(lastSeek.landed, 2) + ', held ' + Math.max(0, lastSeek.wait).toFixed(1) + ' s'));
     }
-    rows.push(row('speed nudges', guard.rateWorks === null ? 'untested' : guard.rateWorks ? 'on (they work here)' : 'off'));
-    rows.push(row('re-syncs', guard.resyncs + '   start delay ' + Math.round(playLatencyMs) + ' ms'));
+    rows.push(row('speed', guard.rateWorks === false ? 'correction off' :
+      (guard.rate === 1 ? '1.000' : guard.rate.toFixed(3)) + (guard.rateWorks ? '   correction on' : '   correction being tested')));
+    rows.push(row('re-syncs', guard.resyncs + ' mid-play   start delay ' + Math.round(playLatencyMs) + ' ms   keyframe gap ' + keyGap.toFixed(1) + ' s'));
+    rows.push(row('stalls', stalls + (lastStallAt ? '   last ' + clockStr(lastStallAt) : '')));
     rows.push(row('clock', clockLine() + (settings.clockAdjustMs() ? '; adjusted ' + fmtAdjust(settings.clockAdjustMs()) : '')));
     rows.push(row('state', state));
     return rows.join('\n');
