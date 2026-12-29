@@ -621,13 +621,13 @@
     if (state === 'paused') {
       var d = parts(t);
       pauseClockTime.textContent = two(d.h) + ':' + two(d.mi) + ':' + two(d.s);
-      var parts = [];
+      var noteBits = [];
       var auto = autoCorrectionMs();
-      parts.push(auto ? 'TV clock ' + (auto > 0 ? '+' : '\u2212') + (Math.abs(auto) / 1000).toFixed(2) +
+      noteBits.push(auto ? 'TV clock ' + (auto > 0 ? '+' : '\u2212') + (Math.abs(auto) / 1000).toFixed(2) +
         ' s from ' + clock.source : (clock.sample ? 'TV clock agrees with ' + clock.source : 'TV clock (not checked online)'));
-      if (settings.clockAdjustMs()) parts.push('adjusted ' + fmtAdjust(settings.clockAdjustMs()));
-      parts.push('wrong? \u25BC \u203A Clock adjust');
-      pauseClockNote.textContent = parts.join('  \u00B7  ');
+      if (settings.clockAdjustMs()) noteBits.push('adjusted ' + fmtAdjust(settings.clockAdjustMs()));
+      noteBits.push('wrong? \u25BC \u203A Clock adjust');
+      pauseClockNote.textContent = noteBits.join('  \u00B7  ');
     }
 
     statusEl.hidden = !overlay;
