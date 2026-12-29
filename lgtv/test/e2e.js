@@ -3,24 +3,26 @@
 //   node lgtv/test/e2e.js            (needs ffmpeg and Playwright)
 //
 // Generates a 3-minute VP9 test clip with the "anchor" at 2:00 and runs the
-// app twice:
+// app three ways:
 //   desktop — Chromium as is (frame-accurate seeks, speed changes work);
-//   tv      — with an LG webOS user agent and a pessimistic TV player, like the one that made the first
-//             version jump back once a second: seeks land on the keyframe
-//             before (keyframes every 10 s), changing playbackRate restarts
-//             from a keyframe and reads back as 1, and play() starts 200 ms late.
-// Checks, in both:
-//   1. it starts playing straight away, in sync (repeat mode: no start screen);
-//   2. pause → wait → resume jumps ahead and is in sync;
-//   3. it stays in sync, with no seek loop;
-//   4. the settings menu opens/closes and ◀▶ nudges the anchor;
-//   5. a missing first movie path falls back to the next one;
-//   6. at the end of the movie it goes round again, in sync;
-//   7. (tv) if speed corrections are tried on a player whose speed changes
-//      restart from a keyframe, the app notices, turns them off for good,
-//      and recovers.
-const WEBOS_UA = 'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.128 Safari/537.36 WebAppManager';
+//   tv      — like the real LG in the photo: after a seek, currentTime REPORTS
+//             the requested time, but playback actually starts from the keyframe
+//             before it (keyframes every 10 s); changing playbackRate restarts
+//             from a keyframe and reads back as 1; play() starts 200 ms late;
+//   tv-rate — the same seeking behaviour, but speed changes work, and the TV
+//             clock runs 0.3 % fast, so the speed controller has drift to track.
+// Checks, in each:
+//   1. it starts playing straight away and settles in sync, without mid-play seeks;
+//   2. it stays in sync with no seeks at all;
+//   3. pause shows the app clock to the second; Clock adjust moves/resets it;
+//   4. resume jumps ahead and is in sync;
+//   5. the settings menu works and an anchor nudge causes no seek;
+//   6. a missing first movie path falls back to the next one;
+//   7. at the end of the movie it goes round again, in sync;
+//   (tv)      speed changes are tested invisibly at the first start and turned off;
+//   (tv-rate) speed control stays on and holds the drift down.
 'use strict';
+const WEBOS_UA = 'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.128 Safari/537.36 WebAppManager';
 const { chromium } = require('playwright');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
@@ -38,16 +40,19 @@ execFileSync('ffmpeg', ['-v', 'error', '-y',
 const DURATION = 180;
 const ANCHOR = 120;
 
-const TV_PLAYER = `(() => {
+const tvPlayer = ({ rateWorks, skew }) => `(() => {
   const KF = t => Math.max(0, Math.floor((t - 3) / 10) * 10 + 3);
   const ct = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
   Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true,
-    get() { return ct.get.call(this); }, set(v) { ct.set.call(this, KF(v)); } });
-  Object.defineProperty(HTMLMediaElement.prototype, 'playbackRate', { configurable: true,
-    get() { return 1; }, set(v) { if (v !== 1) ct.set.call(this, KF(ct.get.call(this))); } });
+    get() { return this.__reported != null ? this.__reported : ct.get.call(this); },
+    set(v) { this.__reported = v; ct.set.call(this, KF(v)); } });
+  document.addEventListener('playing', e => { e.target.__reported = null; }, true);
+  ${rateWorks ? '' : `Object.defineProperty(HTMLMediaElement.prototype, 'playbackRate', { configurable: true,
+    get() { return 1; }, set(v) { if (v !== 1) ct.set.call(this, KF(ct.get.call(this))); } });`}
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () {
     const el = this; return new Promise((res, rej) => setTimeout(() => play.call(el).then(res, rej), 200)); };
+  ${skew ? `const realNow = Date.now, t0 = realNow(); Date.now = () => t0 + (realNow() - t0) * ${1 + skew};` : ''}
 })();`;
 const COUNT_SEEKS = `window.__seeks = 0; document.addEventListener('seeking', () => window.__seeks++, true);`;
 
@@ -89,8 +94,10 @@ async function waitSteady(page, tol, ms) {
 }
 
 async function suite(browser, mode) {
-  const tv = mode === 'tv';
-  const TOL = tv ? 0.26 : 0.12;   // without working speed nudges the app tolerates up to 0.25 s
+  const tv = mode !== 'desktop';
+  const rateOff = mode === 'tv';
+  // Without speed control a start error (the TV's play-button lag, before it's learned) stays until the next re-sync.
+  const TOL = rateOff ? 0.26 : 0.12;
   const settle = tv ? 6000 : 4000;
   // The first movie path doesn't exist, so every run also exercises the fallback.
   const url = q => 'file://' + path.join(appDir, 'index.html') + '?' + new URLSearchParams({
@@ -100,7 +107,7 @@ async function suite(browser, mode) {
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 },
       userAgent: ua || (tv ? WEBOS_UA : undefined) });
     if (seed) await page.addInitScript(`try { localStorage.setItem('midnight.playLatencyMs', '${seed}'); } catch (e) {}`);
-    if (tv) await page.addInitScript(TV_PLAYER);
+    if (tv) await page.addInitScript(tvPlayer({ rateWorks: !rateOff, skew: mode === 'tv-rate' ? 0.003 : 0 }));
     await page.addInitScript(COUNT_SEEKS);
     return page;
   };
@@ -112,17 +119,23 @@ async function suite(browser, mode) {
     await page.goto(url({ testIn: '30' }));
     let s = await waitPlaying(page, 15000);
     const cardHidden = !(await page.isVisible('#card'));
-    // First launch on a TV: it may re-sync once while it learns the play-button delay.
     s = await waitSteady(page, TOL, 40000);
-    const resyncs = await page.evaluate(() => window.__midnight.guard.resyncs);
-    check(mode, 'plays straight away and settles in sync (no start screen)',
-      s.steady && cardHidden && s.took < 30 && resyncs <= 1,
-      `drift=${s.drift.toFixed(3)}s after ${s.took.toFixed(0)}s, ${resyncs} re-sync(s)`);
+    const g0 = await page.evaluate(() => ({ resyncs: window.__midnight.guard.resyncs, rate: window.__midnight.guard.rateWorks,
+      stored: localStorage.getItem('midnight.rateWorks') }));
+    check(mode, 'plays straight away and settles in sync, no mid-play seeks (no start screen)',
+      s.steady && cardHidden && s.took < 30 && g0.resyncs === 0,
+      `drift=${s.drift.toFixed(3)}s after ${s.took.toFixed(0)}s, ${g0.resyncs} mid-play re-sync(s)`);
+    if (rateOff) {
+      check(mode, 'speed changes tested invisibly at the first start and turned off for good',
+        g0.rate === false && g0.stored === 'no', `rateWorks=${g0.rate} stored=${g0.stored}`);
+    } else {
+      check(mode, 'speed control stays on', g0.rate !== false, `rateWorks=${g0.rate}`);
+    }
     learnedLatency = await page.evaluate(() => localStorage.getItem('midnight.playLatencyMs'));
 
     let seeks0 = s.seeks, worst = 0;
     for (let i = 0; i < 10; i++) { await page.waitForTimeout(1000); s = await sample(page); worst = Math.max(worst, Math.abs(s.drift)); }
-    check(mode, 'stays in sync, no seek loop', worst < TOL && s.seeks - seeks0 <= 1,
+    check(mode, 'stays in sync, no seeks at all', worst < TOL && s.seeks - seeks0 === 0,
       `worst drift ${worst.toFixed(3)}s, ${s.seeks - seeks0} seeks in 10 s`);
 
     await page.keyboard.press('Enter');          // OK → pause
@@ -131,13 +144,47 @@ async function suite(browser, mode) {
     const pausedAt = s.actual;
     check(mode, 'pause holds the frame', s.state === 'paused' && s.paused, `state=${s.state}`);
 
+    // Paused: the app's clock, to the second. Compare with this machine's clock (no correction in tests).
+    const clockVsReal = () => page.evaluate(() => {
+      const [h, m, sec] = document.getElementById('pauseClockTime').textContent.split(':').map(Number);
+      const d = new Date(); const shown = new Date(d); shown.setHours(h, m, sec, 0);
+      let diff = (shown - d) / 1000; if (diff < -43200) diff += 86400; if (diff > 43200) diff -= 86400;
+      return { visible: !document.getElementById('pauseClock').hidden, diff,
+               text: document.getElementById('pauseClockTime').textContent,
+               note: document.getElementById('pauseClockNote').textContent };
+    });
+    let c = await clockVsReal();
+    check(mode, 'paused: shows the app clock to the second', c.visible && /^\d\d:\d\d:\d\d$/.test(c.text) && c.diff > -1.2 && c.diff <= 0.2,
+      `"${c.text}" (${c.diff.toFixed(2)} s vs real), note "${c.note}"`);
+    await page.screenshot({ path: path.join(work, `${mode}-paused.png`) });
+    // ▼ › Clock adjust › ▶ = +1 s, then OK resets it.
+    await page.keyboard.press('ArrowDown');
+    for (let i = 0; i < 15 && !/Clock adjust/.test(await page.textContent('#menuItems li.focus')); i++) {
+      await page.keyboard.press('ArrowDown');
+    }
+    await page.keyboard.press('ArrowRight');
+    const adj = await page.evaluate(() => window.__midnight.settings.clockAdjustMs());
+    await page.keyboard.press('Escape');
+    c = await clockVsReal();
+    check(mode, 'Clock adjust ▶ moves the app clock 1 s later', adj === 1000 && c.diff > -0.2 && c.diff <= 1.2 && /adjusted \+1 s/.test(c.note),
+      `adjust=${adj} ms, "${c.text}" (${c.diff.toFixed(2)} s vs real), note "${c.note}"`);
+    await page.keyboard.press('ArrowDown');
+    for (let i = 0; i < 15 && !/Clock adjust/.test(await page.textContent('#menuItems li.focus')); i++) {
+      await page.keyboard.press('ArrowDown');
+    }
+    await page.keyboard.press('Enter');          // OK on Clock adjust → reset
+    await page.keyboard.press('Escape');
+    const reset = await page.evaluate(() => window.__midnight.settings.clockAdjustMs());
+    check(mode, 'OK on Clock adjust resets it', reset === 0, `adjust=${reset}`);
+    s = await sample(page);
+
     await page.waitForTimeout(400);
     await page.keyboard.press('Enter');          // OK → resume, jumping ahead
     s = await waitPlaying(page, 20000);           // the TV may hold up to a keyframe gap first
     await page.waitForTimeout(settle);
     s = await sample(page);
     check(mode, 'resume jumps ahead and is in sync (learned start delay applied)',
-      s.state === 'playing' && s.actual - pausedAt > 7 && Math.abs(s.drift) < (tv ? 0.1 : TOL),
+      s.state === 'playing' && s.actual - pausedAt > 7 && Math.abs(s.drift) < (rateOff ? 0.1 : TOL),
       `jumped ${(s.actual - pausedAt).toFixed(2)}s, drift=${s.drift.toFixed(3)}s`);
 
     // Menu: ▼ opens; rows: Test 1, Test 3, Test 10, Rehearsal, Back to midnight, Anchor.
@@ -155,11 +202,11 @@ async function suite(browser, mode) {
       menuShown && /Anchor/.test(focused) && Math.abs(after - before - 0.1) < 1e-6 && menuHidden,
       `focused="${focused}" anchor ${before}→${after}`);
 
+    // Speed control works a 0.1 s change off gradually (inaudibly); give it time, but never a seek.
     seeks0 = (await sample(page)).seeks;
-    await page.waitForTimeout(4000);
-    s = await sample(page);
-    check(mode, 'anchor nudge handled without a seek loop', s.state === 'playing' && Math.abs(s.drift) < TOL && s.seeks - seeks0 <= 1,
-      `drift=${s.drift.toFixed(3)}s, ${s.seeks - seeks0} seeks`);
+    s = await waitSteady(page, TOL, 30000);
+    check(mode, 'anchor nudge absorbed without any seek', s.steady && s.seeks - seeks0 === 0,
+      `drift=${s.drift.toFixed(3)}s after ${s.took.toFixed(0)}s, ${s.seeks - seeks0} seeks`);
 
     await page.keyboard.press('ArrowUp');   // status readout
     await page.waitForTimeout(300);
@@ -184,30 +231,11 @@ async function suite(browser, mode) {
     await page.close();
   }
 
-  // 7: the backstop — a non-webOS user agent, so speed corrections get tried on the bad player.
-  if (tv) {
-    const page = await newPage('Mozilla/5.0 (X11; Linux x86_64) Chrome/120 Safari/537.36');
-    await page.goto(url({ testIn: '40' }));
-    await waitPlaying(page, 15000);
-    let s, off = false;
-    const end = Date.now() + 40000;
-    while (Date.now() < end) {
-      await page.waitForTimeout(1000);
-      off = await page.evaluate(() => window.__midnight.guard.rateWorks === false);
-      if (off) break;
-    }
-    s = await waitSteady(page, TOL, 60000);
-    const stored = await page.evaluate(() => localStorage.getItem('midnight.rateWorks'));
-    check(mode, 'speed changes that make the TV jump are detected, turned off for good, and it recovers',
-      off && stored === 'no' && s.steady,
-      `rateWorks off=${off} stored=${stored} drift=${s.drift.toFixed(3)}s, steady after ${s.took.toFixed(0)}s`);
-    await page.close();
-  }
 }
 
 (async () => {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-  for (const mode of ['desktop', 'tv']) await suite(browser, mode);
+  for (const mode of ['desktop', 'tv', 'tv-rate']) await suite(browser, mode);
   await browser.close();
   console.log(`\nscreenshots in ${work}`);
   process.exit(failures ? 1 : 0);

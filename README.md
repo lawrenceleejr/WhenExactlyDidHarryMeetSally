@@ -13,14 +13,18 @@ position(now) = (anchor − (midnight − now))  mod  movie length
 ```
 
 Launching, resuming, returning to the app, changing a setting and reaching
-the end of a repeat all do the same thing:
-1. Seek a little **ahead** of where the movie should be.
-2. Read back where the TV actually landed. TV players often snap to a
-   keyframe.
-3. Hold that frame until the clock reaches it, then play.
+the end of a repeat all start the movie the same way:
+1. Seek ahead of where the movie should be.
+2. Play it muted, with the picture hidden, until the position genuinely
+   advances. Then pause and read the **true** position. LG's player reports
+   the exact spot it was asked to seek to, but actually plays from the
+   keyframe before it.
+3. Hold until the clock reaches that position, then play with sound.
 
-After that, a drift guard trims small errors with gentle ±5 % speed changes,
-if the TV supports them. It never re-seeks in a loop.
+While playing it never seeks mid-scene. A proportional speed controller keeps
+it locked, and the TV's support for speed changes is tested first, invisibly.
+Only a genuine emergency (2 s off, persistently) triggers a seek, and then at
+most once every 5 minutes.
 
 **At the party only the TV is involved.** A computer is needed once, before
 the party, to install the app. The design notes are in [PLAN.md](PLAN.md).
@@ -173,12 +177,20 @@ During a test countdown, a small note in the corner says so.
 | **▼** or RED | settings (see below) |
 | **BACK** | closes the readout or settings. It never exits the app by accident; use HOME to leave |
 
+**While paused, the app shows its own clock** in large digits, to the
+second. That's the time it's synchronising the movie to: the TV's clock plus
+any internet-time correction. Hold a clock you trust next to it. If they
+disagree, use **▼ › Clock adjust**: ◀▶ shifts the app's clock 1 s at a time,
+and OK resets it. For sub-second fine-tuning, use ◀▶ on Anchor (0.1 s).
+
 The settings menu has:
 - test countdowns in 1, 3 or 10 minutes;
 - a rehearsal at a chosen time of day (◀▶ in 15-minute steps);
 - *Back to midnight*;
 - the anchor: ◀▶ moves the shout 0.1 s later or earlier, and OK lets you type
   the value;
+- *Clock adjust*: shifts the app's clock by whole seconds;
+- *Gentle speed corrections*: off by default on LG TVs;
 - *Correct TV clock from internet time* (on by default).
 
 Test and rehearsal targets switch back to midnight by themselves once that
@@ -200,33 +212,39 @@ it worse.
 4. Do one full rehearsal from 0:00, using *Rehearsal* set to an evening time.
 
 ### If playback jumps around
-The first version jumped back about once a second on a real LG TV. That
-TV's player doesn't land exactly where it's asked to seek, and the old sync
-loop kept re-seeking. The app now reads back where each seek landed and
-never re-seeks in a loop.
+Earlier versions skipped and jumped on a real LG TV. That TV reports that a
+seek landed exactly where it was asked, then plays from the keyframe before
+it, up to several seconds earlier. The app now reads the true position before
+showing anything, and doesn't seek during playback.
 
-To update just the app and keep the movie that's already on the TV:
+**Re-encode the movie for TVs.** This two-pass H.264 encode is sized to fit
+a budget. At 1.8 GB it comes out at 720p with a keyframe every 2 s, which the
+app's re-syncs handle well:
 ```bash
-tools/lgtv_deploy.py install --tv 192.168.1.50 --no-movie --launch
+tools/prepare_movie.sh ~/Movies/WhenHarryMetSally.mkv --size 1.8
+```
+`--tv` gives 1080p with a keyframe every second instead, but the file is much
+bigger (roughly 3–5 GB).
+
+Then install. The deploy script notices the movie changed and re-uploads it:
+```bash
+tools/lgtv_deploy.py install --tv 192.168.1.50 --launch
 ```
 
 Press **▲** on the TV for the status readout:
 
 | row | shows |
 |---|---|
-| *last seek* | where the TV landed compared with where it was asked to go |
-| *held* | how long it waited for the clock to catch up |
-| *speed nudges* | whether the TV supports gentle speed changes; the app finds out by itself and remembers |
-| *re-syncs* | how many corrective seeks it has made |
-| *start delay* | the play-button lag it has learned for this TV |
+| *drift* | how far off it is right now. If it's off and speed control is off, the readout suggests pressing OK twice (pause, then play), which re-syncs exactly |
+| *speed* | the speed the controller has set (1.000 is normal), and whether speed control is on, off, or being tested |
+| *last seek* | the target, where it **really** started, and how long it held |
+| *re-syncs* | emergency seeks during playback; should stay 0 |
+| *start delay* | the play-button lag learned for this TV |
+| *keyframe gap* | the longest keyframe gap learned for this file |
+| *stalls* | times the TV ran out of decoded video; if this climbs, use the `--tv` re-encode |
 
-After a resume, the app may hold the frame for a few seconds ("Syncing —
-resumes in 3 s"). The longest hold is the gap between keyframes in your
-file. To see that gap, list the keyframe times for one minute of the movie:
-```bash
-ffprobe -v error -select_streams v -skip_frame nokey -show_entries frame=pts_time -of csv=p=0 -read_intervals 600%+60 lgtv/movie/movie.mp4
-```
-
+After you press play, the screen may stay black for a moment ("Syncing")
+while the app finds the true position.
 ### Not rooted?
 Use LG's Developer Mode instead:
 1. Install the Developer Mode app, turn on Dev Mode and Key Server, and set

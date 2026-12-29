@@ -142,6 +142,17 @@ test('settings: test target expires one full loop after its countdown, back to t
   assert.ok(!b.custom);
 });
 
+test('settings: manual clock adjustment', () => {
+  const st = new C.Settings(fakeStorage());
+  assert.strictEqual(st.clockAdjustMs(), 0);
+  st.setClockAdjustMs(2000.4);
+  assert.strictEqual(st.clockAdjustMs(), 2000);
+  st.setClockAdjustMs(-1000);
+  assert.strictEqual(st.clockAdjustMs(), -1000);
+  st.setClockAdjustMs(0);
+  assert.strictEqual(st.storage.getItem('midnight.clockAdjustMs'), null, 'zero clears it');
+});
+
 test('settings remember learned TV behaviour', () => {
   const st = new C.Settings(fakeStorage());
   assert.strictEqual(st.playLatencyMs(), 0);
@@ -150,11 +161,9 @@ test('settings remember learned TV behaviour', () => {
   assert.strictEqual(st.playLatencyMs(), 184);
   assert.strictEqual(st.rateWorks(), false);
   st.setRateWorks(true); assert.strictEqual(st.rateWorks(), true);
-  const fresh = new C.Settings(fakeStorage());
-  assert.strictEqual(fresh.rateWorks(true), false, 'off by default on a webOS TV');
-  assert.strictEqual(fresh.rateWorks(false), null, 'tried by default elsewhere');
-  fresh.setRateWorks(null);
-  assert.strictEqual(fresh.rateWorks(true), null, 'an explicit "try" is kept on a TV');
+  st.setRateWorks(null); assert.strictEqual(st.rateWorks(), null, 'null = test it again');
+  assert.strictEqual(st.keyGap(), 0);
+  st.setKeyGap(9.876); assert.strictEqual(st.keyGap(), 9.88);
 });
 
 // ── Repeat mode ────────────────────────────────────────────────────────────
@@ -192,75 +201,80 @@ test('nearest midnight: the one just passed until noon, then the next', () => {
 
 // ── Drift guard ────────────────────────────────────────────────────────────
 
-test('guard: ignores readings while settling, then uses the median of 3', () => {
-  const g = new C.DriftGuard();
-  g.restart(0);
-  assert.strictEqual(g.update(-5, 1000).kind, 'hold');          // settling
-  const first = g.update(0.01, 3000);
-  assert.strictEqual(first.kind, 'ok');
-  assert.strictEqual(first.startError, 0.01);                    // reported once, for latency learning
-  assert.strictEqual(g.update(0.01, 4000).startError, undefined);
-  assert.strictEqual(g.update(9, 5000).kind, 'ok');               // one wild reading is outvoted
+// ── Drift controller ──────────────────────────────────────────────────────
+
+test('controller: speed is proportional to drift, capped, in 0.5 % steps', () => {
+  assert.strictEqual(C.controlRate(0.01), 1);          // inside the deadband
+  assert.strictEqual(C.controlRate(-0.2), 1.02);       // behind → faster
+  assert.strictEqual(C.controlRate(0.2), 0.98);        // ahead → slower
+  assert.strictEqual(C.controlRate(-0.07), 1.005);
+  assert.strictEqual(C.controlRate(-5), 1.04);         // capped
+  assert.strictEqual(C.controlRate(5), 0.96);
 });
 
-test('guard: a player that keeps landing behind cannot cause a seek loop', () => {
-  // Simulates the TV bug: every re-sync lands ~3 s behind again.
-  const g = new C.DriftGuard();
-  let t = 0, resyncTimes = [];
-  g.restart(t);
-  for (t = 0; t <= 600000; t += 1000) {
-    const a = g.update(-3, t);
-    if (a.kind === 'resync') { resyncTimes.push(t); g.restart(t); }
+test('controller: ignores readings while settling, then uses the median of 5', () => {
+  const g = new C.DriftGuard(true);
+  g.restart(0);
+  assert.strictEqual(g.update(-5, 1000).kind, 'hold');
+  const first = g.update(0.0, 3000);
+  assert.strictEqual(first.startError, 0);
+  for (let t = 4000; t < 8000; t += 1000) g.update(0.0, t);
+  assert.strictEqual(g.update(9, 8000).kind, 'ok');    // one wild reading changes nothing
+});
+
+/** Closed loop: a player whose drift moves by (rate − 1)·dt if speed works, plus clock skew. */
+function simulate({ rateHonoured, startDrift, skewPerS = 0, seconds = 300, rateWorks = null }) {
+  const g = new C.DriftGuard(rateWorks);
+  g.restart(0);
+  let drift = startDrift, rate = 1, resyncs = 0, rateChanges = 0, maxRate = 1, minRate = 1;
+  const trace = [];
+  for (let t = 1000; t <= seconds * 1000; t += 1000) {
+    drift += ((rateHonoured ? rate : 1) - 1) * 1 - skewPerS;
+    const a = g.update(drift, t);
+    if (a.kind === 'rate') { rate = a.rate; rateChanges++; maxRate = Math.max(maxRate, rate); minRate = Math.min(minRate, rate); }
+    if (a.kind === 'resync') { resyncs++; drift = 0; g.restart(t); rate = 1; }
+    trace.push(drift);
   }
-  const gaps = resyncTimes.slice(1).map((x, i) => x - resyncTimes[i]);
-  assert.ok(resyncTimes.length <= 8, `re-synced ${resyncTimes.length} times in 10 min`);
-  assert.ok(gaps.every(gp => gp >= 10000), 'never twice within 10 s');
-  for (let i = 1; i < gaps.length; i++) assert.ok(gaps[i] >= gaps[i - 1], 'gaps only grow while it keeps failing');
+  return { g, drift, resyncs, rateChanges, maxRate, minRate, trace };
+}
+
+test('controller: with working speed control it locks on and stays locked — no seeks', () => {
+  const r = simulate({ rateHonoured: true, startDrift: -0.6, skewPerS: 0.002, seconds: 600 });
+  assert.strictEqual(r.g.rateWorks, true);
+  assert.strictEqual(r.resyncs, 0);
+  const late = r.trace.slice(120);
+  assert.ok(late.every(d => Math.abs(d) < 0.05), `max late drift ${Math.max(...late.map(Math.abs)).toFixed(3)}`);
+  assert.ok(r.maxRate <= 1.04 && r.minRate >= 0.96);
 });
 
-test('guard: a re-sync that sticks resets the back-off', () => {
-  const g = new C.DriftGuard();
-  g.restart(0);
-  g.update(-3, 3000);
-  assert.strictEqual(g.update(-3, 4000).kind, 'resync');
-  g.restart(4000);
-  for (let t = 7000; t < 200000; t += 1000) assert.notStrictEqual(g.update(0.01, t).kind, 'resync');
-  g.update(-3, 200000);
-  assert.strictEqual(g.update(-3, 201000).kind, 'resync');
-  assert.strictEqual(g.jumpGapMs, C.GUARD.minJumpGapMs);
+test('controller: if the player ignores speed changes, it turns them off and never seeks for moderate drift', () => {
+  const r = simulate({ rateHonoured: false, startDrift: -0.6, seconds: 1200 });
+  assert.strictEqual(r.g.rateWorks, false);
+  assert.strictEqual(r.resyncs, 0, 'no mid-scene seeks for a 0.6 s error');
+  assert.strictEqual(r.g.advise, true, 'but it suggests a manual re-sync');
 });
 
-test('guard: speed nudges are kept when they work', () => {
-  const g = new C.DriftGuard();
+test('controller: emergency seeks only when ≥ 2 s off for 5 readings, then at most every 5 min (doubling)', () => {
+  const g = new C.DriftGuard(false);
   g.restart(0);
-  let drift = -0.5, t = 3000, a;
-  for (; t < 20000; t += 1000) {
-    a = g.update(drift, t);
-    if (a.kind === 'rate' && a.rate > 1) drift += 0.05;            // the player really speeds up
+  const times = [];
+  for (let t = 3000; t <= 3600000; t += 1000) {
+    const a = g.update(-4, t);                 // a player that keeps losing it
+    if (a.kind === 'resync') { times.push(t); g.restart(t); }
   }
-  assert.strictEqual(g.rateWorks, true);
-  assert.ok(Math.abs(drift) < 0.1);
+  assert.ok(times[0] >= 7000, 'needs 5 readings first');
+  const gaps = times.slice(1).map((x, i) => x - times[i]);
+  assert.ok(gaps.every(gp => gp >= 300000), 'never twice within 5 minutes');
+  for (let i = 1; i < gaps.length; i++) assert.ok(gaps[i] >= gaps[i - 1]);
+  assert.ok(times.length <= 5, `${times.length} emergency seeks in an hour`);
 });
 
-test('guard: speed nudges are abandoned for good when they do nothing', () => {
-  const g = new C.DriftGuard();
-  g.restart(0);
-  let t = 3000, a;
-  for (; t < 30000 && g.rateWorks !== false; t += 1000) a = g.update(-0.5, t);   // nudging never helps
-  assert.strictEqual(g.rateWorks, false);
-  assert.deepStrictEqual(a, { kind: 'rate', rate: 1 }, 'speed goes back to normal when abandoned');
-  // From now on: never nudge; moderate errors re-sync (with back-off), small ones are tolerated.
-  assert.strictEqual(g.update(-0.5, t).kind, 'resync');
-  g.restart(t);
-  for (let u = t + 3000; u < t + 60000; u += 1000) assert.strictEqual(g.update(-0.1, u).kind, 'ok');
-});
-
-test('guard: disableRate (player seeked by itself) stops nudging immediately', () => {
+test('controller: disableRate (the TV seeked by itself) stops speed changes immediately', () => {
   const g = new C.DriftGuard(null);
   g.restart(0);
-  g.update(-0.2, 3000);
+  g.update(-0.3, 3000);
   g.disableRate();
-  assert.strictEqual(g.update(-0.2, 4000).kind, 'ok');
+  assert.strictEqual(g.update(-0.3, 4000).kind, 'ok');
   assert.strictEqual(new C.DriftGuard(false).rateWorks, false, 'remembered across launches');
 });
 
