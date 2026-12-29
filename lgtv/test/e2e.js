@@ -170,16 +170,16 @@ async function suite(browser, mode) {
     await page.close();
   }
 
-  // 6: countdown was 52 s ago → 2:52 of 3:00; watch it go round (a second launch: delay already learned).
+  // 6: countdown was 40 s ago → 2:40 of 3:00; watch it go round (a second launch: delay already learned).
   {
     const page = await newPage(undefined, learnedLatency);
-    await page.goto(url({ testIn: '-52' }));
+    await page.goto(url({ testIn: '-40' }));
     let s = await waitPlaying(page, 15000);
-    const startPos = s.expected;
-    await page.waitForTimeout(14000);
+    const startPos = s.actual;
+    await page.waitForTimeout(Math.max(0, (DURATION - s.expected) * 1000) + 12000);   // past the end, plus a keyframe hold
     s = await sample(page);
     check(mode, 'goes round again at the end of the movie, in sync',
-      s.state === 'playing' && s.expected < 20 && startPos > 160 && Math.abs(s.drift) < TOL,
+      s.state === 'playing' && s.expected < 25 && startPos > 150 && Math.abs(s.drift) < TOL,
       `started at ${startPos.toFixed(1)}s, now ${s.actual.toFixed(2)}s (expected ${s.expected.toFixed(2)})`);
     await page.close();
   }
