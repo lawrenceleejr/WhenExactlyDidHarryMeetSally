@@ -16,6 +16,15 @@ midnight. Ideally only the Apple TV or the LG TV is involved.
 > - The Apple TV app (`MidnightPlayer/`) stays as a fallback. CI builds it
 >   with Xcode.
 >
+> **Update (Dec 29): the TV is rooted** with
+> [manifestbro](https://github.com/slatinsky/manifestbro), which installs
+> Homebrew Channel and gives a root shell over telnet.
+> - `tools/lgtv_deploy.py` installs the app over telnet with webOS's own
+>   installer. No Developer Mode is needed, so nothing expires.
+> - The movie is stored once on the TV and hard-linked into the app,
+>   instead of being packed inside it. Playing straight from USB is an
+>   option.
+>
 > Setup steps are in [README.md](README.md).
 
 ---

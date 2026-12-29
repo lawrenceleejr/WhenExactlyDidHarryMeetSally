@@ -6,7 +6,8 @@
 //   1. launched mid-movie it locks on to where it should be;
 //   2. pause → wait → resume jumps ahead and is still in sync;
 //   3. launched before the start time it waits, then starts by itself on time;
-//   4. the settings menu opens/closes and ◀▶ nudges the anchor.
+//   4. the settings menu opens/closes and ◀▶ nudges the anchor;
+//   5. a missing first movie path falls back to the next one.
 'use strict';
 const { chromium } = require('playwright');
 const { execFileSync } = require('child_process');
@@ -40,7 +41,8 @@ async function sample(page) {
 
 (async () => {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-  const url = q => 'file://' + path.join(appDir, 'index.html') + '?' + new URLSearchParams({ src: 'file://' + clip, anchor: String(ANCHOR), noClockCheck: '', ...q });
+  // The first movie path doesn't exist, so every run also exercises the fallback.
+  const url = q => 'file://' + path.join(appDir, 'index.html') + '?' + new URLSearchParams({ src: 'file:///nonexistent/movie.mp4,file://' + clip, anchor: String(ANCHOR), noClockCheck: '', ...q });
 
   // 1 + 2: countdown in 30 s → we're at 1:30 in the movie.
   {
@@ -96,6 +98,8 @@ async function sample(page) {
     await page.keyboard.press('ArrowUp');   // status overlay
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(work, 'status.png') });
+    const statusText = await page.textContent('#status');
+    check('falls back to the second movie path when the first is missing', /clip\.webm/.test(statusText));
     check('no page errors', errs.length === 0, errs.join('; '));
     await page.close();
   }

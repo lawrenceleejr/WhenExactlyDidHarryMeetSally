@@ -67,15 +67,24 @@
     ready = true;
     evaluate();
   });
+  // Where the movie may be: inside the app (tools/lgtv_deploy.py puts it there as a
+  // hard link or symlink; package_lg.sh can pack it in), or in the deploy script's store.
+  var candidates = params.src ? params.src.split(',') :
+    ['movie/movie.mp4', 'file:///media/developer/midnight/movie.mp4'];
+  var candidateIndex = 0;
+  function loadCandidate() {
+    video.src = candidates[candidateIndex];
+    video.load();
+  }
   video.addEventListener('error', function () {
     if (ready) return;   // errors after load are handled by the drift/stall logic
-    fail('Couldn’t load ' + (params.src || 'movie/movie.mp4') +
-         (video.error ? ' (error ' + video.error.code + ')' : '') +
-         '.\nPut movie.mp4 in lgtv/movie/ and repackage the app.');
+    if (candidateIndex + 1 < candidates.length) { candidateIndex++; loadCandidate(); return; }
+    fail('Couldn’t load the movie' + (video.error ? ' (error ' + video.error.code + ')' : '') +
+         '. Tried:\n' + candidates.join('\n') +
+         '\nRun tools/lgtv_deploy.py status from your computer to see what’s on the TV.');
   });
   video.addEventListener('ended', function () { generation++; setState('finished'); });
-  video.src = params.src || 'movie/movie.mp4';
-  video.load();
+  loadCandidate();
 
   function fail(msg) { failMessage = msg; generation++; setState('failed'); }
 
@@ -401,7 +410,8 @@
       row('movie start', clockStr(C.movieStart(s))),
       row('anchor', C.formatTimecode(s.anchor, 2) + (settings.anchorIsDefault() ? '   NOT MEASURED' : '')),
       row('should be at', should >= 0 ? C.formatTimecode(should, 2) : '—'),
-      row('is at', C.formatTimecode(video.currentTime || 0, 2))
+      row('is at', C.formatTimecode(video.currentTime || 0, 2)),
+      row('movie file', candidates[candidateIndex])
     ];
     if (state === 'playing' && lastDrift !== null) {
       rows.push(row('drift', (lastDrift >= 0 ? '+' : '') + lastDrift.toFixed(3) + ' s' + (nudging ? '   correcting' : '')));

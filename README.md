@@ -14,63 +14,59 @@ that moment, then play. A once-a-second check trims any remaining error by
 playing ±5 % faster or slower, with the pitch kept the same.
 
 **At the party only the TV is involved.** A computer is needed once, before
-the party, to prepare the file and install the app. The design notes are in
-[PLAN.md](PLAN.md).
+the party, to install the app. The design notes are in [PLAN.md](PLAN.md).
 
 | path | what |
 |---|---|
 | `lgtv/` | **the LG webOS app** (the main route) |
-| `MidnightPlayer/` | an Apple TV version of the same app, if signing for Apple TV ever works out |
+| `tools/lgtv_deploy.py` | installs it on a **rooted** LG TV over telnet: app, movie, status, launch, uninstall |
 | `tools/prepare_movie.sh` | converts your movie file into one the TV plays |
-| `tools/package_lg.sh` | builds the LG app package (`.ipk`), with the movie inside |
+| `MidnightPlayer/` | an Apple TV version of the same app, if signing for Apple TV ever works out |
 | `web/sync.html` | backup with no app: a phone page showing "the movie should read 1:02:13" |
-| `.github/workflows/ci.yml` | CI: unit tests, a browser end-to-end test, LG packaging, and an Xcode build of the Apple TV app |
+| `.github/workflows/ci.yml` | CI: unit tests, a browser end-to-end test, the deploy tool against a fake TV, LG packaging, and an Xcode build of the Apple TV app |
 
 ---
 
-## LG TV: setup
+## LG TV (rooted): setup
+
+These steps assume the TV is **rooted with
+[manifestbro](https://github.com/slatinsky/manifestbro)**. manifestbro
+installs **Homebrew Channel**, which gives a root shell over **telnet**
+(port 23).
+
+On a rooted TV, apps install directly, with no LG Developer Mode, no
+developer account and **no expiry**.
 
 ### 0. On the TV (once)
-1. In the LG Content Store, install **Developer Mode**. Sign in with a free
-   LG developer account from <https://webostv.developer.lge.com>.
-2. Turn **Dev Mode Status** on (the TV restarts), then turn **Key Server**
-   on. Note the IP address and passphrase it shows.
-3. Settings:
+1. **Homebrew Channel › Settings:**
+   - Keep **Telnet** on.
+   - Turn on **Block system updates**, as manifestbro recommends. A firmware
+     update can remove root.
+2. If **LG's Developer Mode app** is installed, uninstall it. On a rooted TV
+   its countdown can delete developer-installed apps, this one included. The
+   deploy script warns you if it finds it.
+3. **TV settings:**
    - Set the time **automatically** and check the **time zone**.
    - Turn off **Auto Power Off**: the TV switches itself off after 4 hours
      with no remote presses. It's under the Eco or power-saving settings
      (the name varies by model).
-   - Turn off automatic software updates until January.
+4. Note the TV's IP address (*Settings › Network*).
 
 ### 1. On the Mac (once)
 ```bash
-brew install ffmpeg mpv node
+brew install ffmpeg mpv
 ```
-```bash
-npm install -g @webos-tools/cli
-```
-```bash
-ares-setup-device
-```
-In `ares-setup-device`, add a device named `tv` with the TV's IP, port 9922
-and user `prisoner`. Then fetch the key, entering the passphrase from the
-Developer Mode app:
-```bash
-ares-novacom --device tv --getkey
-```
+The deploy script needs nothing else: it uses the Mac's built-in `python3`
+and has its own telnet client.
 
 ### 2. Prepare the movie
 ```bash
 tools/prepare_movie.sh ~/Movies/WhenHarryMetSally.mkv
 ```
 This writes `lgtv/movie/movie.mp4`: H.264 or HEVC video with stereo AAC
-audio, at most 1080p. Sources over 4 GB are re-encoded to HEVC so the file
-fits on the TV. Add `--small` to force a ~1.5 GB encode, or `--preview` for a
-tiny 480p copy that keeps identical timing.
-
-**LG web apps can't read USB sticks**, so the movie has to go inside the app
-package. LG doesn't publish a size limit, so **install the `--preview`
-version first**, then the full one, well before the party.
+audio, at most 1080p. Sources over 4 GB are re-encoded to HEVC. Add `--small`
+to force a ~1.5 GB encode, or `--preview` for a tiny 480p copy with
+identical timing.
 
 ### 3. Measure the anchor
 The anchor is the timecode where the crowd finishes "…two, one" and shouts
@@ -85,18 +81,70 @@ In mpv:
 
 Note the time to about 0.05 s.
 
-### 4. Package and install
+### 4. Install
 ```bash
-APP_ID=edu.yourname.midnight ANCHOR=1:26:13.42 tools/package_lg.sh
+tools/lgtv_deploy.py install --tv 192.168.1.50 --anchor 1:26:13.42 --launch
+```
+
+What this does:
+1. Telnets in as root and checks the setup: webOS version, Homebrew
+   Channel's developer flag, a leftover Developer Mode app, whether `curl` or
+   `wget` is available, and the TV's clock and time zone.
+2. Builds the app package without the movie, with your anchor built in, and
+   installs it with webOS's own installer.
+3. Uploads the movie once to `/media/developer/midnight/`, with a progress
+   bar, after checking there's room. It then hard-links the movie into the
+   app, so it takes no extra space and survives app updates. If the movie
+   hasn't changed, running the command again **skips the upload**.
+
+Telnet only carries commands, so the TV **downloads the files from your
+Mac**. The script runs a temporary web server for this. If macOS asks
+whether Python may accept incoming connections, choose **Allow**.
+
+| | |
+|---|---|
+| show what's on the TV | `tools/lgtv_deploy.py status --tv 192.168.1.50` |
+| update the app only | `tools/lgtv_deploy.py install --tv … --anchor … --no-movie` |
+| play the movie from a **USB stick** instead (put `movie.mp4` on it) | `tools/lgtv_deploy.py install --tv … --usb` |
+| open the app from the Mac | `tools/lgtv_deploy.py launch --tv 192.168.1.50` |
+| remove the app and the stored movie | `tools/lgtv_deploy.py uninstall --tv 192.168.1.50` |
+| telnet asks for a password | add `--password …` |
+
+The app looks for the movie inside itself first, then directly in
+`/media/developer/midnight/`. *▲ › movie file* shows which one it's playing.
+USB playback relies on the TV's web engine following a symlink onto the
+stick. If the app says it can't load the movie in USB mode, re-run without
+`--usb`.
+
+<details>
+<summary>Installing by hand over telnet instead</summary>
+
+On the Mac, in the repo:
+```bash
+tools/lgtv_deploy.py build --anchor 1:26:13.42
 ```
 ```bash
-ares-install --device tv dist/*.ipk
+python3 -m http.server 8000
+```
+The first command writes `dist/com.example.midnight_1.0.0_all.ipk`. The
+second serves the repo so the TV can download from it.
+
+Then, in a telnet session on the TV, with `MAC` replaced by the Mac's IP
+address:
+```bash
+curl -o /tmp/m.ipk http://MAC:8000/dist/com.example.midnight_1.0.0_all.ipk
 ```
 ```bash
-ares-launch --device tv edu.yourname.midnight
+luna-send -w 60000 -i luna://com.webos.appInstallService/dev/install '{"id":"com.ares.defaultName","ipkUrl":"/tmp/m.ipk","subscribe":true}'
 ```
-`ANCHOR` builds your measurement into the app. You can still fine-tune it on
-the TV.
+Wait for `"state": "installed"`, then press Ctrl-C.
+```bash
+mkdir -p /media/developer/midnight && curl -o /media/developer/midnight/movie.mp4 http://MAC:8000/lgtv/movie/movie.mp4
+```
+```bash
+ln /media/developer/midnight/movie.mp4 /media/developer/apps/usr/palm/applications/com.example.midnight/movie/movie.mp4
+```
+</details>
 
 ### 5. Using it
 Open **Midnight** on the TV any time before about 22:30. It shows "begins in
@@ -105,7 +153,7 @@ mm:ss" and starts by itself.
 | LG remote | does |
 |---|---|
 | **OK** (or ▶ / ❚❚, or a pointer click on the picture) | pause; press again to **jump ahead** and stay on time |
-| **▲** or BLUE | status readout: times, drift, TV clock error |
+| **▲** or BLUE | status readout: times, drift, TV clock error, movie file |
 | **▼** or RED | settings (see below) |
 | **BACK** | closes the readout or settings. It never exits the app by accident; use HOME to leave |
 
@@ -122,14 +170,10 @@ run's movie would have ended.
 
 The app checks the TV's clock against internet time from `time.akamai.com`,
 or `cloudflare.com` as a fallback. It corrects the clock only when the error
-is more than twice the measurement's uncertainty, so correcting can't make it worse. The status readout shows
-the result.
+is more than twice the measurement's uncertainty, so correcting can't make
+it worse.
 
-**Developer Mode expires.** Recent TVs allow ~1000 hours and older ones 50
-hours, and **apps are removed when it lapses**. Before the party, open the
-Developer Mode app and press **Extend**. This needs no computer.
-
-### 6. Test (December)
+### 6. Test (this week)
 1. *▼ › Test: countdown in 3 min.* Film the TV next to
    [time.gov](https://time.gov) and check that the shout lands on :00. If it
    doesn't, adjust with ◀▶ on Anchor.
@@ -138,6 +182,24 @@ Developer Mode app and press **Extend**. This needs no computer.
 3. Press HOME and reopen the app. Switch the TV off and on. Both should come
    back in sync.
 4. Do one full rehearsal from 0:00, using *Rehearsal* set to an evening time.
+
+### Not rooted?
+Use LG's Developer Mode instead:
+1. Install the Developer Mode app, turn on Dev Mode and Key Server, and set
+   up `ares-setup-device` and `ares-novacom --getkey` from
+   `npm i -g @webos-tools/cli`.
+2. Build the package with the movie inside:
+   ```bash
+   APP_ID=… ANCHOR=… tools/package_lg.sh
+   ```
+3. Install it:
+   ```bash
+   ares-install --device tv dist/*.ipk
+   ```
+
+Without root, web apps can't read USB sticks, which is why the movie goes
+inside the package. Developer Mode also expires, removing the app; press
+*Extend* before the party.
 
 ---
 
@@ -155,26 +217,32 @@ Runs the real app in headless Chromium with a generated 3-minute video
 (needs ffmpeg and Playwright).
 
 ```bash
+python3 tools/test_lgtv_deploy.py
+```
+Tests the deploy tool against a **fake rooted TV**: a local telnet server
+running a real interactive shell, plus a stand-in installer that unpacks the
+`.ipk` the way webOS does. It covers install, skipped re-uploads, changed
+movies, USB mode, status and uninstall. It also checks that the generated
+`.ipk` matches the layout of LG's `ares-package` output.
+
+```bash
 cd MidnightPlayer && swift test
 ```
 The Apple TV version's core tests.
 
-CI (`.github/workflows/ci.yml`) runs all of these, packages the LG app with
-LG's own tool, and builds the Apple TV app with Xcode on a macOS runner.
+CI (`.github/workflows/ci.yml`) runs all of these and builds the Apple TV app
+with Xcode on a macOS runner.
 
 ## Apple TV version (optional)
 
 `MidnightPlayer/` has the same behaviour as a tvOS app:
-
 ```bash
 tools/prepare_movie.sh in.mkv --dest tvos
 ```
 ```bash
 cd MidnightPlayer && xcodegen && open MidnightPlayer.xcodeproj
 ```
-
-Choose a Personal Team for signing and run it on the Apple TV. CI checks that
-it compiles, but installing it still needs Apple signing.
+Installing it on an Apple TV still needs Apple signing.
 
 ## Backup with no app
 
