@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Install Midnight Player on a rooted LG webOS TV over telnet — from a Mac (or
-any machine with Python 3.8+), with nothing else to install.
+Install Midnight Player on a rooted LG webOS TV over SSH — from a Mac (or any
+machine with Python 3.8+ and OpenSSH), with nothing else to install.
 
     tools/lgtv_deploy.py install --tv 192.168.1.50 --anchor 1:26:13.42
     tools/lgtv_deploy.py status  --tv 192.168.1.50
@@ -10,8 +10,11 @@ any machine with Python 3.8+), with nothing else to install.
     tools/lgtv_deploy.py build --anchor 1:26:13.42      # just write dist/<id>.ipk
 
 How it works
-  * Telnet carries commands only, so this script also runs a tiny HTTP server
-    and the TV *pulls* the files from it with curl/wget.
+  * Uses your system `ssh` (Homebrew Channel's SSH server: user root). One
+    shared connection is opened up front, so a password, if you use one, is
+    asked for once; with an SSH key it's asked for never.
+  * Files are streamed to the TV through that connection (`cat > file`), with
+    a progress bar — no web server, no firewall prompts.
   * The app is packaged as an .ipk (built here, same layout as LG's
     ares-package) WITHOUT the movie, and installed with the developer install
     service — on a rooted TV this needs no Developer Mode and never expires.
@@ -24,17 +27,17 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import http.server
 import io
 import json
 import os
 import re
 import secrets
 import shlex
-import socket
-import socketserver
+import shutil
+import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -165,200 +168,90 @@ def build_ipk(app_id: str, anchor: str | None, stamp: str):
     return ipk, version
 
 
-# ─── Minimal telnet client (telnetlib is gone from Python 3.13) ─────────────
+# ─── SSH transport (system OpenSSH, one multiplexed connection) ─────────────
 
-IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
+class SSH:
+    def __init__(self, host: str, user: str = "root", port: int = 22, identity: str | None = None,
+                 options=()):
+        if not shutil.which("ssh"):
+            die("`ssh` isn't installed on this computer.")
+        # Short path: the control socket path must fit in ~100 characters on macOS.
+        self.ctl_dir = tempfile.mkdtemp(prefix="midnight-ssh-", dir="/tmp" if os.path.isdir("/tmp") else None)
+        self.dest = f"{user}@{host}"
+        self.base = ["ssh", "-p", str(port),
+                     "-o", "ControlMaster=auto", "-o", f"ControlPath={self.ctl_dir}/%C",
+                     "-o", "ControlPersist=300", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
+                     "-o", "StrictHostKeyChecking=accept-new"]
+        if identity:
+            self.base += ["-i", identity]
+        for o in options:
+            self.base += ["-o", o]
+        # Open the shared connection in the foreground so a password prompt (if any) reaches you.
+        r = subprocess.run(self.base + [self.dest, "true"])
+        if r.returncode != 0:
+            self.close()
+            die(f"couldn't SSH into {self.dest} (port {port}). Check that Homebrew Channel's SSH server is on;\n"
+                f"       its default root password is 'alpine' unless you changed it, or set up a key with\n"
+                f"       ssh-copy-id -p {port} {self.dest}")
 
+    def _cmd(self, remote: str):
+        # BatchMode: never prompt again — everything rides on the shared connection.
+        return self.base + ["-o", "BatchMode=yes", self.dest, remote]
 
-class Telnet:
-    def __init__(self, host: str, port: int, timeout: float = 10):
+    def run(self, cmd: str, timeout: float = 60):
         try:
-            self.sock = socket.create_connection((host, port), timeout)
-        except OSError as e:
-            die(f"can't reach telnet on {host}:{port} ({e}). Is the TV on, rooted, and telnet enabled "
-                f"in Homebrew Channel settings?")
-        self._pending = b""
+            p = subprocess.run(self._cmd(cmd), stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            die(f"TV didn't finish `{cmd[:60]}` within {timeout:.0f}s")
+        if p.returncode == 255 and b"ssh:" in p.stderr:
+            die(f"SSH connection problem: {p.stderr.decode(errors='replace').strip()}")
+        return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
 
-    def _clean(self, data: bytes) -> bytes:
-        """Strip telnet negotiation, refusing every option."""
-        data = self._pending + data
-        self._pending = b""
-        out = bytearray()
-        i = 0
-        while i < len(data):
-            b = data[i]
-            if b != IAC:
-                out.append(b)
-                i += 1
-                continue
-            if i + 1 >= len(data):
-                self._pending = data[i:]
-                break
-            cmd = data[i + 1]
-            if cmd == IAC:
-                out.append(IAC)
-                i += 2
-            elif cmd in (DO, DONT, WILL, WONT):
-                if i + 2 >= len(data):
-                    self._pending = data[i:]
-                    break
-                opt = data[i + 2]
-                if cmd == DO:
-                    self.sock.sendall(bytes([IAC, WONT, opt]))
-                elif cmd == WILL:
-                    self.sock.sendall(bytes([IAC, DONT, opt]))
-                i += 3
-            elif cmd == SB:
-                end = data.find(bytes([IAC, SE]), i + 2)
-                if end < 0:
-                    self._pending = data[i:]
-                    break
-                i = end + 2
-            else:
-                i += 2
-        return bytes(out)
-
-    def read_some(self, timeout: float) -> bytes:
-        self.sock.settimeout(timeout)
-        try:
-            data = self.sock.recv(65536)
-        except socket.timeout:
-            return b""
-        if not data:
-            raise EOFError("telnet connection closed")
-        return self._clean(data)
-
-    def write(self, text: str) -> None:
-        self.sock.sendall(text.replace("\xff", "\xff\xff").encode())
-
-    def close(self) -> None:
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-
-
-class Shell:
-    """Runs commands in the TV's root shell and returns (exit code, output)."""
-
-    def __init__(self, tn: Telnet, password: str | None = None):
-        self.tn = tn
-        greeting = self._drain(1.5)
-        if re.search(rb"login:\s*$", greeting):
-            tn.write("root\n")
-            if re.search(rb"[Pp]assword:\s*$", self._drain(1.5)):
-                tn.write((password or "") + "\n")
-                self._drain(1.5)
-        # Quiet the shell: no echo, no prompts, so output is just output.
-        tn.write("stty -echo 2>/dev/null; export PS1='' PS2=''\n")
-        self._drain(0.8)
-        rc, out = self.run("echo ok", timeout=10)
-        if out.strip() != "ok":
-            die(f"the telnet session didn't behave like a shell (got {out!r})")
-
-    def _drain(self, quiet: float) -> bytes:
-        buf = b""
-        while True:
-            chunk = self.tn.read_some(quiet)
-            if not chunk:
-                return buf
-            buf += chunk
-
-    def run(self, cmd: str, timeout: float = 30):
-        tag = secrets.token_hex(4)
-        # The quotes split the markers in the *typed* text, so terminal echo can't fake them.
-        self.tn.write(f'echo "@@B""EG{tag}"\n{cmd}\necho "@@E""ND{tag} $?"\n')
-        buf = b""
-        end_re = re.compile(rb"@@END" + tag.encode() + rb" (\d+)\r?\n")
-        deadline = time.time() + timeout
-        while True:
-            m = end_re.search(buf)
-            if m:
-                break
-            left = deadline - time.time()
-            if left <= 0:
-                die(f"TV didn't finish `{cmd[:60]}` within {timeout:.0f}s")
-            buf += self.tn.read_some(min(left, 1.0))
-        start = buf.find(b"@@BEG" + tag.encode())
-        body = buf[start:m.start()] if start >= 0 else buf[:m.start()]
-        body = body.split(b"\n", 1)[1] if b"\n" in body else b""
-        text = body.decode("utf-8", "replace").replace("\r", "")
-        return int(m.group(1)), text
-
-    def ok(self, cmd: str, timeout: float = 30) -> str:
+    def ok(self, cmd: str, timeout: float = 60) -> str:
         rc, out = self.run(cmd, timeout)
         if rc != 0:
             die(f"`{cmd}` failed on the TV (exit {rc}):\n{out.strip()}")
         return out
 
-
-# ─── HTTP server the TV downloads from ──────────────────────────────────────
-
-class FileServer:
-    def __init__(self, tv_ip: str, port: int = 0):
-        self.items = {}              # name → bytes | Path
-        self.sent = {}               # name → bytes sent so far
-        self.token = secrets.token_urlsafe(9)
-        owner = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            def do_GET(self):
-                parts = self.path.lstrip("/").split("/", 1)
-                if len(parts) != 2 or parts[0] != owner.token or parts[1] not in owner.items:
-                    self.send_error(404)
-                    return
-                name = parts[1]
-                item = owner.items[name]
-                size = len(item) if isinstance(item, bytes) else item.stat().st_size
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(size))
-                self.end_headers()
-                owner.sent[name] = 0
-                src = io.BytesIO(item) if isinstance(item, bytes) else open(item, "rb")
-                try:
-                    while True:
-                        chunk = src.read(1 << 20)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        owner.sent[name] += len(chunk)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-                finally:
-                    src.close()
-
-        class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
-            daemon_threads = True
-            allow_reuse_address = True
-
-        self.httpd = Server(("0.0.0.0", port), Handler)
-        # The address the TV can reach us on: whichever interface routes to it.
-        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    def upload(self, source, remote_path: str, counter: "Counter | None" = None) -> None:
+        """Stream bytes or a local file to remote_path through the connection."""
+        p = subprocess.Popen(self._cmd(f"cat > {shlex.quote(remote_path)}"),
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        src = io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb")
         try:
-            probe.connect((tv_ip, 9))
-            self.host = probe.getsockname()[0]
+            while True:
+                chunk = src.read(1 << 20)
+                if not chunk:
+                    break
+                p.stdin.write(chunk)
+                if counter:
+                    counter.n += len(chunk)
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
         finally:
-            probe.close()
-        self.port = self.httpd.server_address[1]
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-
-    def add(self, name: str, item) -> str:
-        self.items[name] = item
-        return f"http://{self.host}:{self.port}/{self.token}/{name}"
+            src.close()
+        err = p.stderr.read().decode(errors="replace")
+        if p.wait() != 0:
+            die(f"upload to {remote_path} failed: {err.strip()}")
 
     def close(self) -> None:
-        self.httpd.shutdown()
+        if getattr(self, "dest", None):
+            subprocess.run(["ssh", "-o", f"ControlPath={self.ctl_dir}/%C", "-O", "exit", self.dest],
+                           stdin=subprocess.DEVNULL, capture_output=True)
+        shutil.rmtree(self.ctl_dir, ignore_errors=True)
+
+
+class Counter:
+    def __init__(self):
+        self.n = 0
 
 
 class Progress:
-    """Progress for a TV download, measured on our side of the connection."""
+    """Progress bar (tqdm if installed, else rate/ETA lines) for an upload."""
 
-    def __init__(self, server: FileServer, name: str, total: int):
-        self.server, self.name, self.total = server, name, total
+    def __init__(self, counter: Counter, name: str, total: int):
+        self.counter, self.name, self.total = counter, name, total
         self._stop = threading.Event()
         self._t = threading.Thread(target=self._loop, daemon=True)
 
@@ -376,10 +269,9 @@ class Progress:
             bar = tqdm(total=self.total, unit="B", unit_scale=True, desc=f"  {self.name}", leave=True)
             last = 0
             while not self._stop.wait(0.5):
-                now = self.server.sent.get(self.name, 0)
-                bar.update(now - last)
-                last = now
-            bar.update(self.server.sent.get(self.name, 0) - last)
+                bar.update(self.counter.n - last)
+                last = self.counter.n
+            bar.update(self.counter.n - last)
             bar.close()
             return
         except ImportError:
@@ -389,7 +281,7 @@ class Progress:
         last_print = 0.0
         while True:
             stopping = self._stop.wait(0.5)
-            done = self.server.sent.get(self.name, 0)
+            done = self.counter.n
             el = max(time.time() - start, 1e-6)
             rate = done / el
             eta = (self.total - done) / rate if rate > 0 else 0
@@ -417,17 +309,11 @@ class TV:
         self.usb_roots = [r + u for u in TV_USB_ROOTS]
         self.tmp = (r or "") + "/tmp"
         self.app_dir = f"{self.apps}/{args.app_id}"
-        log(f"Connecting to {args.tv}:{args.telnet_port} …")
-        self.tn = Telnet(args.tv, args.telnet_port)
-        self.sh = Shell(self.tn, args.password)
+        log(f"Connecting to {args.user}@{args.tv} (SSH port {args.ssh_port}) …")
+        self.sh = SSH(args.tv, args.user, args.ssh_port, args.identity, args.ssh_option or ())
         uid = self.sh.ok("id -u").strip()
         if uid != "0":
-            die(f"the telnet shell isn't root (uid {uid}). This script expects a rooted TV.")
-
-    def fetch_cmd(self, url: str, dest: str) -> str:
-        q = shlex.quote
-        return (f"if command -v curl >/dev/null 2>&1; then curl -fsS -o {q(dest)} {q(url)}; "
-                f"else wget -q -O {q(dest)} {q(url)}; fi")
+            die(f"the SSH user isn't root (uid {uid}). This script expects a rooted TV and user root.")
 
     def free_kb(self, path: str) -> int | None:
         rc, out = self.sh.run(f"df -k {shlex.quote(path)} 2>/dev/null | tail -n 1")
@@ -448,9 +334,6 @@ class TV:
         if rc == 0:
             log("  ! LG's Developer Mode app is installed. On a rooted TV, uninstall it: when its\n"
                 "    timer runs out it can remove developer-installed apps (this one included).")
-        rc, _ = sh.run("command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1")
-        if rc != 0:
-            die("neither curl nor wget exists on the TV, so it can't download the files.")
         _, out = sh.run("date +%s; date +%Z")
         lines = out.split()
         if lines and lines[0].isdigit():
@@ -461,7 +344,7 @@ class TV:
                 log("  ! The TV clock looks off. The app corrects small errors from internet time,\n"
                     "    but check Settings › General › Time & Date › Set automatically.")
 
-    def install_app(self, server: FileServer) -> None:
+    def install_app(self) -> None:
         a = self.args
         stamp = f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {secrets.token_hex(4)}"
         ipk, version = build_ipk(a.app_id, a.anchor, stamp)
@@ -469,12 +352,12 @@ class TV:
         if a.anchor:
             log(f"  anchor built in: {a.anchor}")
         ipk_tv = f"{self.tmp}/midnight-{secrets.token_hex(3)}.ipk"
-        self.sh.ok(self.fetch_cmd(server.add("midnight.ipk", ipk), ipk_tv), timeout=120)
+        self.sh.upload(ipk, ipk_tv)
 
         payload = json.dumps({"id": "com.ares.defaultName", "ipkUrl": ipk_tv, "subscribe": True})
         logf = f"{self.tmp}/midnight-install.log"
         self.sh.ok(f"rm -f {logf}; (luna-send -w 120000 -i 'luna://com.webos.appInstallService/dev/install' "
-                   f"{shlex.quote(payload)} > {logf} 2>&1 &); true")
+                   f"{shlex.quote(payload)} </dev/null > {logf} 2>&1 &); true")
         deadline = time.time() + 150
         out = ""
         while time.time() < deadline:
@@ -490,7 +373,7 @@ class TV:
             die(f"install didn't take (no matching {self.app_dir}/build.txt). Installer said:\n{out.strip()}")
         log(f"  installed in {TV_APPS}/{a.app_id}")
 
-    def place_movie(self, server: FileServer) -> None:
+    def place_movie(self) -> None:
         a, sh, q = self.args, self.sh, shlex.quote
         link = f"{self.app_dir}/movie/movie.mp4"
         sh.ok(f"mkdir -p {q(self.app_dir)}/movie")
@@ -530,10 +413,11 @@ class TV:
                 die(f"not enough space on the TV: {(free * 1024 + reclaim) / 1e9:.2f} GB free, movie is "
                     f"{st.st_size / 1e9:.2f} GB. Use tools/prepare_movie.sh --small, or --usb.")
             log(f"Movie: uploading {st.st_size / 1e9:.2f} GB to the TV …")
-            url = server.add("movie.mp4", movie)
             part = stored + ".part"
-            with Progress(server, "movie.mp4", st.st_size):
-                sh.ok(f"rm -f {q(stored)} {q(stored)}.src; " + self.fetch_cmd(url, part), timeout=4 * 3600)
+            sh.ok(f"rm -f {q(stored)} {q(stored)}.src")
+            counter = Counter()
+            with Progress(counter, "movie.mp4", st.st_size):
+                sh.upload(movie, part, counter)
             _, got = sh.run(f"stat -c %s {q(part)}")
             if got.strip() != str(st.st_size):
                 die(f"upload incomplete ({got.strip()} of {st.st_size} bytes). Try again.")
@@ -579,13 +463,16 @@ class TV:
 
 def main(argv=None) -> None:
     default_id = json.loads((APP_SRC / "appinfo.json").read_text())["id"]
-    p = argparse.ArgumentParser(description="Install Midnight Player on a rooted LG TV over telnet.")
+    p = argparse.ArgumentParser(description="Install Midnight Player on a rooted LG TV over SSH.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(sp):
         sp.add_argument("--tv", required=True, help="TV IP address")
-        sp.add_argument("--telnet-port", type=int, default=23)
-        sp.add_argument("--password", help="root password, if your telnet asks for one")
+        sp.add_argument("--user", default="root", help="SSH user (default root)")
+        sp.add_argument("--ssh-port", type=int, default=22)
+        sp.add_argument("-i", "--identity", help="SSH private key file (default: your ssh config/agent)")
+        sp.add_argument("-o", "--ssh-option", action="append", metavar="OPT",
+                        help="extra ssh -o option, repeatable (e.g. -o UserKnownHostsFile=...)")
         sp.add_argument("--app-id", default=default_id, help=f"default {default_id}")
         sp.add_argument("--tv-root", default="", help=argparse.SUPPRESS)   # tests: prefix for TV paths
 
@@ -597,7 +484,6 @@ def main(argv=None) -> None:
     sp.add_argument("--usb-path", help="exact path of the movie on the TV's USB drive")
     sp.add_argument("--no-movie", action="store_true", help="update the app only")
     sp.add_argument("--launch", action="store_true", help="open the app afterwards")
-    sp.add_argument("--http-port", type=int, default=0, help="port for the download server (default: any)")
 
     for name, desc in [("status", "show what's on the TV"), ("launch", "open the app on the TV")]:
         common(sub.add_parser(name, help=desc))
@@ -621,13 +507,9 @@ def main(argv=None) -> None:
     try:
         if args.cmd == "install":
             tv.checks()
-            server = FileServer(args.tv, args.http_port)
-            try:
-                tv.install_app(server)
-                if not args.no_movie:
-                    tv.place_movie(server)
-            finally:
-                server.close()
+            tv.install_app()
+            if not args.no_movie:
+                tv.place_movie()
             if args.launch:
                 tv.launch()
             log("\nDone. On the TV: open Midnight. ▼ › Test: countdown in 3 min to check timing.")
@@ -639,7 +521,7 @@ def main(argv=None) -> None:
         elif args.cmd == "uninstall":
             tv.uninstall()
     finally:
-        tv.tn.close()
+        tv.sh.close()
 
 
 if __name__ == "__main__":

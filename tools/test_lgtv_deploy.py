@@ -2,27 +2,25 @@
 """
 Tests for tools/lgtv_deploy.py against a fake rooted TV.
 
-The fake TV is a local telnet server that runs a real interactive shell in a
-pseudo-terminal (so there is terminal echo, prompts and telnet option
-negotiation, like the real thing), with a stand-in `luna-send` that unpacks
-the .ipk the way webOS's install service does and a stand-in `id` that says
-root. All TV paths live under a temp directory (--tv-root).
+The fake TV is a real OpenSSH server on localhost (like Homebrew Channel's
+SSH server on the TV), whose commands run with a stand-in `luna-send` that
+unpacks the .ipk the way webOS's install service does and a stand-in `id`
+that says root. All TV paths live under a temp directory (--tv-root).
 
-    python3 tools/test_lgtv_deploy.py
+    python3 tools/test_lgtv_deploy.py        (needs ssh, ssh-keygen and sshd)
 """
+import getpass
 import importlib.util
 import io
 import json
 import os
-import pty
-import select
 import shutil
 import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -76,66 +74,70 @@ else:
 '''
 
 
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 class FakeTV:
-    def __init__(self, root: Path, bindir: Path):
-        self.root, self.bindir = root, bindir
-        self.sock = socket.socket()
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("127.0.0.1", 0))
-        self.sock.listen(5)
-        self.port = self.sock.getsockname()[1]
-        threading.Thread(target=self._accept, daemon=True).start()
+    """An sshd on 127.0.0.1 that runs every command inside the fake TV environment."""
 
-    def _accept(self):
-        while True:
+    def __init__(self, tmp: Path, root: Path, bindir: Path):
+        sshd = shutil.which("sshd") or "/usr/sbin/sshd"
+        if not os.path.exists(sshd):
+            raise unittest.SkipTest("sshd not installed")
+        self.tmp = tmp
+        for name in ("host_key", "client_key"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp / name)], check=True)
+        self.client_key = tmp / "client_key"
+        wrapper = tmp / "tv-shell"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            f'export PATH="{bindir}:/usr/bin:/bin" FAKE_TV_ROOT="{root}" HOME="{root}"\n'
+            'if [ -n "$SSH_ORIGINAL_COMMAND" ]; then exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"; fi\n'
+            "exec /bin/sh\n")
+        wrapper.chmod(0o755)
+        pub = (tmp / "client_key.pub").read_text().strip()
+        (tmp / "authorized_keys").write_text(f'command="{wrapper}",no-agent-forwarding,no-X11-forwarding {pub}\n')
+        self.port = free_port()
+        cfg = tmp / "sshd_config"
+        cfg.write_text(f"""Port {self.port}
+ListenAddress 127.0.0.1
+HostKey {tmp / "host_key"}
+PidFile {tmp / "sshd.pid"}
+AuthorizedKeysFile {tmp / "authorized_keys"}
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+UsePAM no
+StrictModes no
+""")
+        if os.geteuid() == 0:
+            os.makedirs("/run/sshd", exist_ok=True)
+        self.proc = subprocess.Popen([sshd, "-D", "-e", "-f", str(cfg)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        for _ in range(100):
             try:
-                conn, _ = self.sock.accept()
-            except OSError:
+                socket.create_connection(("127.0.0.1", self.port), 0.2).close()
                 return
-            threading.Thread(target=self._session, args=(conn,), daemon=True).start()
-
-    def _session(self, conn):
-        env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
-        env.update(PATH=f"{self.bindir}:/usr/bin:/bin", FAKE_TV_ROOT=str(self.root),
-                   PS1="root@LGwebOSTV:~# ", HOME=str(self.root), ENV="")
-        pid, fd = pty.fork()
-        if pid == 0:
-            os.execvpe("sh", ["sh", "-i"], env)
-        # Like a real telnetd: negotiate options, then a banner.
-        conn.sendall(bytes([255, 253, 24, 255, 251, 1, 255, 251, 3]) + b"\r\nwebOS TV\r\n")
-        try:
-            while True:
-                r, _, _ = select.select([conn, fd], [], [])
-                if conn in r:
-                    data = conn.recv(65536)
-                    if not data:
-                        break
-                    # Drop the client's IAC replies (3-byte WONT/DONT).
-                    out, i = bytearray(), 0
-                    while i < len(data):
-                        if data[i] == 255 and i + 2 < len(data) and data[i + 1] in (251, 252, 253, 254):
-                            i += 3
-                        else:
-                            out.append(data[i]); i += 1
-                    os.write(fd, bytes(out))
-                if fd in r:
-                    try:
-                        data = os.read(fd, 65536)
-                    except OSError:
-                        break
-                    if not data:
-                        break
-                    conn.sendall(data)
-        finally:
-            conn.close()
-            try:
-                os.kill(pid, 9)
-                os.waitpid(pid, 0)
             except OSError:
-                pass
+                if self.proc.poll() is not None:
+                    raise RuntimeError("sshd exited:\n" + self.proc.stdout.read().decode())
+                time.sleep(0.05)
+        raise RuntimeError("sshd didn't start")
+
+    def ssh_args(self):
+        return ["--user", getpass.getuser(), "--ssh-port", str(self.port), "-i", str(self.client_key),
+                "-o", f"UserKnownHostsFile={self.tmp / 'known_hosts'}", "-o", "IdentitiesOnly=yes"]
 
     def close(self):
-        self.sock.close()
+        self.proc.terminate()
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
 
 
 class DeployAgainstFakeTV(unittest.TestCase):
@@ -155,16 +157,16 @@ class DeployAgainstFakeTV(unittest.TestCase):
         cls.movie.write_bytes(os.urandom(3 * 1024 * 1024 + 17))
         cls.usb_movie = cls.root / "tmp/usb/sda/sda1/movie.mp4"
         cls.usb_movie.write_bytes(b"usb movie")
-        cls.tv = FakeTV(cls.root, cls.bindir)
+        cls.tv = FakeTV(cls.tmp, cls.root, cls.bindir)
 
     @classmethod
     def tearDownClass(cls):
         cls.tv.close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def run_deploy(self, *args, expect_ok=True):
-        cmd = [sys.executable, str(DEPLOY), args[0], "--tv", "127.0.0.1", "--telnet-port", str(self.tv.port),
-               "--tv-root", str(self.root), *args[1:]]
+    def run_deploy(self, *args, expect_ok=True, override=()):
+        cmd = [sys.executable, str(DEPLOY), args[0], "--tv", "127.0.0.1", *self.tv.ssh_args(),
+               "--tv-root", str(self.root), *args[1:], *override]
         env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=env)
         out = p.stdout + p.stderr
@@ -218,26 +220,16 @@ class DeployAgainstFakeTV(unittest.TestCase):
         out = self.run_deploy("install", "--no-movie", "--anchor", "1:99:00", expect_ok=False)
         self.assertIn("not a timecode", out)
 
+    def test_6b_unreachable_ssh_explains_itself(self):
+        out = self.run_deploy("status", "-o", "ConnectTimeout=3", expect_ok=False,
+                              override=["--ssh-port", str(free_port())])
+        self.assertIn("couldn't SSH into", out)
+        self.assertIn("alpine", out)
+
     def test_7_uninstall(self):
         self.run_deploy("uninstall")
         self.assertFalse(self.app.exists())
         self.assertFalse((self.root / "media/developer/midnight").exists())
-
-
-class TelnetNegotiation(unittest.TestCase):
-    def test_strips_and_refuses_options_across_chunk_boundaries(self):
-        sent = []
-
-        class Sock:
-            def sendall(self, b):
-                sent.append(bytes(b))
-
-        t = object.__new__(deploy.Telnet)
-        t.sock, t._pending = Sock(), b""
-        out = t._clean(b"hi\xff\xfd")          # IAC DO … split mid-sequence
-        out += t._clean(b"\x18there\xff\xfb\x01!\xff\xff\xff\xfa\x18\x01\xff\xf0.")
-        self.assertEqual(out, b"hithere!\xff.")
-        self.assertEqual(sent, [bytes([255, 252, 24]), bytes([255, 254, 1])])
 
 
 class IpkFormat(unittest.TestCase):

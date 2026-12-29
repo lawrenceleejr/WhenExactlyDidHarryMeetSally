@@ -18,9 +18,9 @@ midnight. Ideally only the Apple TV or the LG TV is involved.
 >
 > **Update (Dec 29): the TV is rooted** with
 > [manifestbro](https://github.com/slatinsky/manifestbro), which installs
-> Homebrew Channel and gives a root shell over telnet.
-> - `tools/lgtv_deploy.py` installs the app over telnet with webOS's own
->   installer. No Developer Mode is needed, so nothing expires.
+> Homebrew Channel and gives a root shell.
+> - `tools/lgtv_deploy.py` installs the app over SSH (Homebrew Channel's
+>   SSH server; telnet is off) with webOS's own installer. No Developer Mode is needed, so nothing expires.
 > - The movie is stored once on the TV and hard-linked into the app,
 >   instead of being packed inside it. Playing straight from USB is an
 >   option.

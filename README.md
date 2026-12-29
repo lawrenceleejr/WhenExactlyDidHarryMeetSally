@@ -19,7 +19,7 @@ the party, to install the app. The design notes are in [PLAN.md](PLAN.md).
 | path | what |
 |---|---|
 | `lgtv/` | **the LG webOS app** (the main route) |
-| `tools/lgtv_deploy.py` | installs it on a **rooted** LG TV over telnet: app, movie, status, launch, uninstall |
+| `tools/lgtv_deploy.py` | installs it on a **rooted** LG TV over SSH: app, movie, status, launch, uninstall |
 | `tools/prepare_movie.sh` | converts your movie file into one the TV plays |
 | `MidnightPlayer/` | an Apple TV version of the same app, if signing for Apple TV ever works out |
 | `web/sync.html` | backup with no app: a phone page showing "the movie should read 1:02:13" |
@@ -31,15 +31,15 @@ the party, to install the app. The design notes are in [PLAN.md](PLAN.md).
 
 These steps assume the TV is **rooted with
 [manifestbro](https://github.com/slatinsky/manifestbro)**. manifestbro
-installs **Homebrew Channel**, which gives a root shell over **telnet**
-(port 23).
+installs **Homebrew Channel**, whose **SSH server** gives a root shell
+(user `root`, port 22). Telnet isn't needed and can stay off.
 
 On a rooted TV, apps install directly, with no LG Developer Mode, no
 developer account and **no expiry**.
 
 ### 0. On the TV (once)
 1. **Homebrew Channel › Settings:**
-   - Keep **Telnet** on.
+   - Turn on **SSH Server**. Telnet can stay off.
    - Turn on **Block system updates**, as manifestbro recommends. A firmware
      update can remove root.
 2. If **LG's Developer Mode app** is installed, uninstall it. On a rooted TV
@@ -57,7 +57,17 @@ developer account and **no expiry**.
 brew install ffmpeg mpv
 ```
 The deploy script needs nothing else: it uses the Mac's built-in `python3`
-and has its own telnet client.
+and `ssh`.
+
+**Recommended: log in with a key instead of a password.** Homebrew
+Channel's default root password is `alpine` unless you changed it. Copy your
+key to the TV once, entering that password when asked:
+```bash
+ssh-copy-id root@192.168.1.50
+```
+If you don't have a key yet, make one first with `ssh-keygen -t ed25519`.
+After that, nothing asks for a password. Without a key, the deploy script
+asks for the password once per run.
 
 ### 2. Prepare the movie
 ```bash
@@ -87,19 +97,16 @@ tools/lgtv_deploy.py install --tv 192.168.1.50 --anchor 1:26:13.42 --launch
 ```
 
 What this does:
-1. Telnets in as root and checks the setup: webOS version, Homebrew
-   Channel's developer flag, a leftover Developer Mode app, whether `curl` or
-   `wget` is available, and the TV's clock and time zone.
+1. Opens one SSH connection as root and reuses it for every step. It
+   checks the setup: webOS version, Homebrew
+   Channel's developer flag, a leftover Developer Mode app, and the TV's
+   clock and time zone.
 2. Builds the app package without the movie, with your anchor built in, and
    installs it with webOS's own installer.
-3. Uploads the movie once to `/media/developer/midnight/`, with a progress
-   bar, after checking there's room. It then hard-links the movie into the
+3. Streams the movie over SSH once to `/media/developer/midnight/`, with a
+   progress bar, after checking there's room. It then hard-links the movie into the
    app, so it takes no extra space and survives app updates. If the movie
    hasn't changed, running the command again **skips the upload**.
-
-Telnet only carries commands, so the TV **downloads the files from your
-Mac**. The script runs a temporary web server for this. If macOS asks
-whether Python may accept incoming connections, choose **Allow**.
 
 | | |
 |---|---|
@@ -108,7 +115,7 @@ whether Python may accept incoming connections, choose **Allow**.
 | play the movie from a **USB stick** instead (put `movie.mp4` on it) | `tools/lgtv_deploy.py install --tv … --usb` |
 | open the app from the Mac | `tools/lgtv_deploy.py launch --tv 192.168.1.50` |
 | remove the app and the stored movie | `tools/lgtv_deploy.py uninstall --tv 192.168.1.50` |
-| telnet asks for a password | add `--password …` |
+| other SSH settings | `--user`, `--ssh-port`, `-i ~/.ssh/key`, `-o Option=value` (passed to `ssh`) |
 
 The app looks for the movie inside itself first, then directly in
 `/media/developer/midnight/`. *▲ › movie file* shows which one it's playing.
@@ -117,32 +124,28 @@ stick. If the app says it can't load the movie in USB mode, re-run without
 `--usb`.
 
 <details>
-<summary>Installing by hand over telnet instead</summary>
+<summary>Installing by hand over SSH instead</summary>
 
-On the Mac, in the repo:
+On the Mac, in the repo, build the package. It's written to
+`dist/com.example.midnight_1.0.0_all.ipk`:
 ```bash
 tools/lgtv_deploy.py build --anchor 1:26:13.42
 ```
+Copy the package to the TV:
 ```bash
-python3 -m http.server 8000
+scp dist/com.example.midnight_1.0.0_all.ipk root@TV:/tmp/m.ipk
 ```
-The first command writes `dist/com.example.midnight_1.0.0_all.ipk`. The
-second serves the repo so the TV can download from it.
-
-Then, in a telnet session on the TV, with `MAC` replaced by the Mac's IP
-address:
+Install it, then wait for `"state": "installed"` and press Ctrl-C:
 ```bash
-curl -o /tmp/m.ipk http://MAC:8000/dist/com.example.midnight_1.0.0_all.ipk
+ssh root@TV "luna-send -w 60000 -i luna://com.webos.appInstallService/dev/install '{\"id\":\"com.ares.defaultName\",\"ipkUrl\":\"/tmp/m.ipk\",\"subscribe\":true}'"
 ```
+Copy the movie into its storage folder:
 ```bash
-luna-send -w 60000 -i luna://com.webos.appInstallService/dev/install '{"id":"com.ares.defaultName","ipkUrl":"/tmp/m.ipk","subscribe":true}'
+ssh root@TV 'mkdir -p /media/developer/midnight && cat > /media/developer/midnight/movie.mp4' < lgtv/movie/movie.mp4
 ```
-Wait for `"state": "installed"`, then press Ctrl-C.
+Link it into the app:
 ```bash
-mkdir -p /media/developer/midnight && curl -o /media/developer/midnight/movie.mp4 http://MAC:8000/lgtv/movie/movie.mp4
-```
-```bash
-ln /media/developer/midnight/movie.mp4 /media/developer/apps/usr/palm/applications/com.example.midnight/movie/movie.mp4
+ssh root@TV 'ln /media/developer/midnight/movie.mp4 /media/developer/apps/usr/palm/applications/com.example.midnight/movie/movie.mp4'
 ```
 </details>
 
@@ -219,10 +222,10 @@ Runs the real app in headless Chromium with a generated 3-minute video
 ```bash
 python3 tools/test_lgtv_deploy.py
 ```
-Tests the deploy tool against a **fake rooted TV**: a local telnet server
-running a real interactive shell, plus a stand-in installer that unpacks the
-`.ipk` the way webOS does. It covers install, skipped re-uploads, changed
-movies, USB mode, status and uninstall. It also checks that the generated
+Tests the deploy tool against a **fake rooted TV**: a real OpenSSH server on
+localhost, plus a stand-in installer that unpacks the `.ipk` the way webOS
+does. It covers install, skipped re-uploads, changed
+movies, USB mode, status, an unreachable TV and uninstall. It also checks that the generated
 `.ipk` matches the layout of LG's `ares-package` output.
 
 ```bash

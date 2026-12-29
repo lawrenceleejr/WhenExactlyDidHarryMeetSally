@@ -14,8 +14,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install ffmpeg and OpenSSH
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg openssh-client openssh-server
       - name: Core unit tests
         run: TZ=America/New_York node --test lgtv/test/*.test.js
       - name: End-to-end in headless Chromium (synthetic movie)
@@ -23,7 +23,7 @@ jobs:
           npm install --no-save playwright@1.49.1
           npx playwright install --with-deps chromium
           node lgtv/test/e2e.js
-      - name: Rooted-TV deploy tool against a fake TV (telnet + shell + install service)
+      - name: Rooted-TV deploy tool against a fake TV (real sshd + stand-in install service)
         run: python3 tools/test_lgtv_deploy.py
       - name: Package with the LG CLI (no movie)
         run: ALLOW_NO_MOVIE=1 tools/package_lg.sh
@@ -40,8 +40,8 @@ jobs:
       - name: Core unit tests
         working-directory: MidnightPlayer
         run: swift test
-      - name: Deploy tool runs on macOS's Python (ipk build, telnet parsing)
-        run: python3 tools/test_lgtv_deploy.py IpkFormat TelnetNegotiation
+      - name: Deploy tool runs on macOS's Python (ipk build)
+        run: python3 tools/test_lgtv_deploy.py IpkFormat
       - name: Generate Xcode project
         working-directory: MidnightPlayer
         run: |
