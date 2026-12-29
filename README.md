@@ -131,9 +131,10 @@ On the Mac, in the repo, build the package. It's written to
 ```bash
 tools/lgtv_deploy.py build --anchor 1:26:13.42
 ```
-Copy the package to the TV:
+Copy the package to the TV. This uses `cat` over SSH because the TV's SSH
+server may not support the SFTP protocol that modern `scp` uses:
 ```bash
-scp dist/com.example.midnight_1.0.0_all.ipk root@TV:/tmp/m.ipk
+ssh root@TV 'cat > /tmp/m.ipk' < dist/com.example.midnight_1.0.0_all.ipk
 ```
 Install it, then wait for `"state": "installed"` and press Ctrl-C:
 ```bash
