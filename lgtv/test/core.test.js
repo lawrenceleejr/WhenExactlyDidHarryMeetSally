@@ -338,6 +338,20 @@ test('next world midnight skips your own time zone', () => {
   assert.strictEqual(C.nextWorldMidnight(Date.UTC(2027, 0, 1, 13), -300), null, 'nothing left until next year');
 });
 
+test('clock format: 12-hour with am/pm by default, or 24-hour', () => {
+  const at = (h, mi, s) => ({ h, mi, s });
+  assert.deepStrictEqual(C.formatClock(at(0, 0, 0), false), { hms: '12:00:00', suffix: 'am' });    // midnight
+  assert.deepStrictEqual(C.formatClock(at(0, 0, 0), true), { hms: '00:00:00', suffix: '' });
+  assert.deepStrictEqual(C.formatClock(at(9, 5, 7), false), { hms: '9:05:07', suffix: 'am' });
+  assert.deepStrictEqual(C.formatClock(at(12, 0, 1), false), { hms: '12:00:01', suffix: 'pm' });   // noon
+  assert.deepStrictEqual(C.formatClock(at(23, 59, 59), false), { hms: '11:59:59', suffix: 'pm' });
+  assert.deepStrictEqual(C.formatClock(at(23, 59, 59), true), { hms: '23:59:59', suffix: '' });
+  const st = new C.Settings(fakeStorage());
+  assert.strictEqual(st.clock24(), false);
+  st.setClock24(true);
+  assert.strictEqual(st.clock24(), true);
+});
+
 test('settings: time zone and display options', () => {
   const st = new C.Settings(fakeStorage());
   assert.strictEqual(st.timeZone(), null);

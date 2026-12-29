@@ -142,6 +142,16 @@
              h: u.getUTCHours(), mi: u.getUTCMinutes(), s: u.getUTCSeconds(), ms: u.getUTCMilliseconds() };
   }
 
+  /**
+   * Time of day for display: { hms: "11:59:58" or "23:59:58", suffix: "pm" or "" }.
+   * 12-hour: no leading zero, 12 for midnight and noon.
+   */
+  function formatClock(p, use24) {
+    function two(n) { return (n < 10 ? '0' : '') + n; }
+    if (use24) return { hms: two(p.h) + ':' + two(p.mi) + ':' + two(p.s), suffix: '' };
+    return { hms: (p.h % 12 || 12) + ':' + two(p.mi) + ':' + two(p.s), suffix: p.h < 12 ? 'am' : 'pm' };
+  }
+
   /** Midnight starting the day that contains `ms`, in an offset (or TV-local with null). */
   function startOfDay(ms, offsetMin) {
     if (offsetMin === null || offsetMin === undefined) {
@@ -457,6 +467,7 @@
   flag('cornerClock', false);     // the clock in the corner
   flag('fireworks', true);        // fireworks from the clock at the countdown
   flag('worldMidnights', true);   // celebrate each time zone's midnight as it passes
+  flag('clock24', false);         // 24-hour clock (default: 12-hour with am/pm)
 
   /** Manual clock adjustment (ms), added on top of everything else: for matching a clock you trust. */
   Settings.prototype.clockAdjustMs = function () {
@@ -519,6 +530,7 @@
     offsetLabel: offsetLabel,
     localOffsetMin: localOffsetMin,
     zonedParts: zonedParts,
+    formatClock: formatClock,
     startOfDay: startOfDay,
     worldMidnights: worldMidnights,
     dueCelebrations: dueCelebrations,

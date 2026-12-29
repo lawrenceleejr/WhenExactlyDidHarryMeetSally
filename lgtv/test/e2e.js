@@ -148,7 +148,9 @@ async function suite(browser, mode) {
 
     // Paused: the app's clock, to the second. Compare with this machine's clock (no correction in tests).
     const clockVsReal = () => page.evaluate(() => {
-      const [h, m, sec] = document.getElementById('pauseClockTime').textContent.split(':').map(Number);
+      const mt = /^(\d{1,2}):(\d\d):(\d\d)\s*(am|pm)?$/.exec(document.getElementById('pauseClockTime').textContent) || [];
+      let h = +mt[1]; const m = +mt[2], sec = +mt[3];
+      if (mt[4]) h = (h % 12) + (mt[4] === 'pm' ? 12 : 0);
       const d = new Date(); const shown = new Date(d); shown.setHours(h, m, sec, 0);
       let diff = (shown - d) / 1000; if (diff < -43200) diff += 86400; if (diff > 43200) diff -= 86400;
       return { visible: !document.getElementById('pauseClock').hidden, diff,
@@ -156,7 +158,7 @@ async function suite(browser, mode) {
                note: document.getElementById('pauseClockNote').textContent };
     });
     let c = await clockVsReal();
-    check(mode, 'paused: shows the app clock to the second', c.visible && /^\d\d:\d\d:\d\d$/.test(c.text) && c.diff > -1.2 && c.diff <= 0.2,
+    check(mode, 'paused: shows the app clock to the second', c.visible && /^\d{1,2}:\d\d:\d\d\s*(am|pm)?$/.test(c.text) && c.diff > -1.2 && c.diff <= 0.2,
       `"${c.text}" (${c.diff.toFixed(2)} s vs real), note "${c.note}"`);
     await page.screenshot({ path: path.join(work, `${mode}-paused.png`) });
     // ▼ › Clock adjust › ▶ = +1 s, then OK resets it.
@@ -252,17 +254,30 @@ async function features(browser) {
 
   // Far from the countdown: whole seconds, matching the app's clock.
   {
-    const { page, errs } = await open({ cornerClock: 'on' }, { testIn: '900' });
+    const { page, errs } = await open({ cornerClock: 'on', clock24: 'on' }, { testIn: '900' });
     await page.waitForTimeout(300);
     const txt = await clockText(page);
     const appNow = await page.evaluate(() => { const d = new Date(window.__midnight.appNow());
       return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':'); });
     const visible = await page.isVisible('#cornerClock');
-    check(mode, 'corner clock shows the time to the second, 15 min out', visible && /^\d\d:\d\d:\d\d$/.test(txt) && txt === appNow,
+    check(mode, '24-hour corner clock shows the time to the second, 15 min out', visible && /^\d\d:\d\d:\d\d$/.test(txt) && txt === appNow,
       `"${txt}" vs app clock ${appNow}`);
     const next = await page.textContent('#ccNext');
     check(mode, 'no "next midnight" line when no city is within 36 h', next === '' || /next: midnight in/.test(next), `"${next}"`);
     check(mode, 'no page errors (clock)', errs.length === 0, errs.join('; '));
+    await page.close();
+  }
+
+  // 12-hour (the default): no leading zero, am/pm.
+  {
+    const { page, errs } = await open({ cornerClock: 'on' }, { testIn: '900' });
+    await page.waitForTimeout(300);
+    const txt = await clockText(page);
+    const want = await page.evaluate(() => { const d = new Date(window.__midnight.appNow());
+      return (d.getHours() % 12 || 12) + ':' + [d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':') +
+        (d.getHours() < 12 ? 'am' : 'pm'); });
+    check(mode, '12-hour corner clock (default) with am/pm', txt === want, `"${txt}" vs ${want}`);
+    check(mode, 'no page errors (12-hour)', errs.length === 0, errs.join('; '));
     await page.close();
   }
 
@@ -273,7 +288,7 @@ async function features(browser) {
     const a = await clockText(page);
     await page.waitForTimeout(170);
     const b = await clockText(page);
-    check(mode, 'last 5 minutes: tenths of a second, updating', /^\d\d:\d\d:\d\d\.\d$/.test(a) && a !== b, `"${a}" then "${b}"`);
+    check(mode, 'last 5 minutes: tenths of a second, updating (12-hour)', /^\d{1,2}:\d\d:\d\d\.\d(am|pm)$/.test(a) && a !== b, `"${a}" then "${b}"`);
     await page.screenshot({ path: path.join(work, 'features-clock-tenths.png') });
     // Wait for the countdown (12 s after load).
     const deadline = Date.now() + 20000;
@@ -308,7 +323,7 @@ async function features(browser) {
 
   // Time zone: the clock shows Tokyo time whatever the machine's zone.
   {
-    const { page, errs } = await open({ cornerClock: 'on', timeZone: 'tokyo' }, { testIn: '900' });
+    const { page, errs } = await open({ cornerClock: 'on', clock24: 'on', timeZone: 'tokyo' }, { testIn: '900' });
     await page.waitForTimeout(300);
     const txt = await clockText(page);
     const tokyo = await page.evaluate(() => { const d = new Date(window.__midnight.appNow() + 540 * 60000);

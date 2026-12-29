@@ -188,7 +188,8 @@ clock in the bottom-right corner, set in Fraunces (bundled with the app,
 since the TV may be offline). It shows the app's own clock, the time the
 movie is synchronised to. In the **last 5 minutes before the countdown** it
 switches to **tenths of a second**, redrawn every frame. At the countdown,
-**fireworks** launch from the clock with "Happy New Year!". *Fireworks at the
+**fireworks** launch from the clock with "Happy New Year!". *Clock format* switches between 12-hour (the default, with am/pm) and
+24-hour, everywhere times are shown. *Fireworks at the
 countdown* turns that on or off, and with the clock hidden they launch from
 the corner.
 

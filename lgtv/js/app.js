@@ -287,7 +287,6 @@
   var lastCelebrationCheck = null, rafOn = false, clockText = '', toastTimer = null;
   var PRECISE_BEFORE = 300, PRECISE_AFTER = 60;     // s around the countdown with tenths shown
 
-  function two(n) { return (n < 10 ? '0' : '') + n; }
   function cells(str) {
     return str.split('').map(function (ch) {
       return (ch >= '0' && ch <= '9') ? '<span class="c">' + ch + '</span>' : '<span class="p">' + ch + '</span>';
@@ -304,12 +303,14 @@
   function renderCornerClock(t) {
     cornerClock.hidden = !settings.cornerClock() || state === 'loading' || state === 'failed';
     if (cornerClock.hidden) return;
-    var p = parts(t);
-    var main = two(p.h) + ':' + two(p.mi) + ':' + two(p.s);
-    var text = precise(t) ? main + '.' + Math.floor(p.ms / 100) : main;
-    if (text !== clockText) {
-      clockText = text;
-      ccTime.innerHTML = text.length > 8 ? cells(main) + '<span class="t">' + cells('.' + text.slice(9)) + '</span>' : cells(main);
+    var p = parts(t), f = C.formatClock(p, settings.clock24());
+    var tenths = precise(t) ? String(Math.floor(p.ms / 100)) : '';
+    var key = f.hms + '|' + tenths + '|' + f.suffix;
+    if (key !== clockText) {
+      clockText = key;
+      ccTime.innerHTML = cells(f.hms) +
+        (tenths ? '<span class="t">' + cells('.' + tenths) + '</span>' : '') +
+        (f.suffix ? '<span class="ap">' + f.suffix + '</span>' : '');
     }
     var next = settings.worldMidnights() ? C.nextWorldMidnight(t, homeOffsetAt(t)) : null;
     var line = next ? 'next: midnight in ' + next.zone.name + ' in ' + C.formatTimecode((next.atMs - t) / 1000, 0) : '';
@@ -445,6 +446,8 @@
       act: function () { adjustClock(-settings.clockAdjustMs()); } });
     list.push({ label: 'Corner clock', value: settings.cornerClock() ? 'on' : 'off',
       act: function () { settings.setCornerClock(!settings.cornerClock()); clockText = ''; } });
+    list.push({ label: 'Clock format', value: settings.clock24() ? '24-hour' : '12-hour',
+      act: function () { settings.setClock24(!settings.clock24()); clockText = ''; } });
     list.push({ label: 'Fireworks at the countdown', value: settings.fireworks() ? 'on' : 'off',
       act: function () { settings.setFireworks(!settings.fireworks()); } });
     var tz = settings.timeZone();
@@ -575,11 +578,11 @@
 
   // ── Rendering ───────────────────────────────────────────────────────────
   function clockStr(ms, withDay) {
-    var d = parts(ms);
-    var s = two(d.h) + ':' + two(d.mi) + ':' + two(d.s);
-    if (!withDay) return s + '.' + Math.floor(d.ms / 100);
+    var d = parts(ms), f = C.formatClock(d, settings.clock24());
+    var suffix = f.suffix ? ' ' + f.suffix : '';
+    if (!withDay) return f.hms + '.' + Math.floor(d.ms / 100) + suffix;
     return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.wd] + ' ' + d.d + ' ' +
-      ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.mo] + ' ' + s;
+      ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.mo] + ' ' + f.hms + suffix;
   }
 
   function clockLine() {
@@ -619,8 +622,8 @@
     // Paused: show the app's own clock to the second, to hold against a clock you trust.
     pauseClock.hidden = state !== 'paused';
     if (state === 'paused') {
-      var d = parts(t);
-      pauseClockTime.textContent = two(d.h) + ':' + two(d.mi) + ':' + two(d.s);
+      var pf = C.formatClock(parts(t), settings.clock24());
+      pauseClockTime.innerHTML = pf.hms + (pf.suffix ? '<span class="ap">' + pf.suffix + '</span>' : '');
       var noteBits = [];
       var auto = autoCorrectionMs();
       noteBits.push(auto ? 'TV clock ' + (auto > 0 ? '+' : '\u2212') + (Math.abs(auto) / 1000).toFixed(2) +
