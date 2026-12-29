@@ -217,12 +217,15 @@ seek landed exactly where it was asked, then plays from the keyframe before
 it, up to several seconds earlier. The app now reads the true position before
 showing anything, and doesn't seek during playback.
 
-**Re-encode the movie for TVs.** This makes light H.264 with a keyframe every
-second, so each re-sync lands within a second of its target and holds only
-briefly:
+**Re-encode the movie for TVs.** This two-pass H.264 encode is sized to fit
+a budget. At 1.8 GB it comes out at 720p with a keyframe every 2 s, which the
+app's re-syncs handle well:
 ```bash
-tools/prepare_movie.sh ~/Movies/WhenHarryMetSally.mkv --tv
+tools/prepare_movie.sh ~/Movies/WhenHarryMetSally.mkv --size 1.8
 ```
+`--tv` gives 1080p with a keyframe every second instead, but the file is much
+bigger (roughly 3–5 GB).
+
 Then install. The deploy script notices the movie changed and re-uploads it:
 ```bash
 tools/lgtv_deploy.py install --tv 192.168.1.50 --launch
