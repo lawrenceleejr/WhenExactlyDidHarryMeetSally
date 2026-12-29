@@ -119,10 +119,10 @@
       s.vx *= drag; s.vy = s.vy * drag + GRAVITY * 0.55 * dt;
       s.x += s.vx * dt; s.y += s.vy * dt;
       var k = 1 - s.age / s.life;
-      var alpha = k * k * (s.age > s.life * 0.6 && Math.random() < 0.3 ? 0.3 : 1);
+      var alpha = Math.pow(k, 1.3) * (s.age > s.life * 0.6 && Math.random() < 0.3 ? 0.35 : 1);
       ctx.strokeStyle = s.white ? 'rgba(255,250,235,' + alpha + ')'
                                 : 'hsla(' + s.hue + ', 100%, ' + (55 + 25 * k) + '%, ' + alpha + ')';
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 3;
       ctx.beginPath(); ctx.moveTo(s.px, s.py); ctx.lineTo(s.x, s.y); ctx.stroke();
     }
 
