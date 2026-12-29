@@ -53,7 +53,8 @@
   var generation = 0;            // bumped on every pause/seek; stale callbacks check it
   var pausedAt = null, startingSince = 0, lastToggle = 0, lastDriftCheck = 0;
   var lastDrift = null;
-  var guard = new C.DriftGuard(settings.rateWorks());
+  var isTV = /Web0S|webOS/i.test(navigator.userAgent);
+  var guard = new C.DriftGuard(settings.rateWorks(isTV));
   var playLatencyMs = settings.playLatencyMs();   // learned: how late play() starts on this TV
   var lastSeek = null, syncPlayAt = null, ourSeek = false;
   var MAX_LEAD = 30;                              // s; covers keyframes up to ~30 s apart
@@ -178,7 +179,7 @@
       playLatencyMs = Math.max(0, Math.min(1500, playLatencyMs - a.startError * 1000 * 0.8));
       settings.setPlayLatencyMs(playLatencyMs);
     }
-    if (guard.rateWorks !== null && guard.rateWorks !== settings.rateWorks()) settings.setRateWorks(guard.rateWorks);
+    if (guard.rateWorks !== null && guard.rateWorks !== settings.rateWorks(isTV)) settings.setRateWorks(guard.rateWorks);
     if (a.kind === 'rate') setRate(a.rate);
     else if (a.kind === 'resync') syncStart(0.5);
   }
@@ -283,6 +284,11 @@
       list.push({ label: 'Reset anchor to built-in (' + C.formatTimecode(C.parseTimecode(C.DEFAULT_ANCHOR), 2) + ')',
         act: function () { settings.resetAnchor(); targetChanged(); } });
     }
+    list.push({ label: 'Gentle speed corrections', value: guard.rateWorks === false ? 'off' : guard.rateWorks ? 'on' : 'trying',
+      act: function () {
+        if (guard.rateWorks === false) { guard.rateWorks = null; settings.setRateWorks(null); }
+        else { guard.disableRate(); settings.setRateWorks(false); setRate(1); }
+      } });
     list.push({ label: 'Correct TV clock from internet time', value: settings.clockCorrection() ? 'on' : 'off',
       act: function () { settings.setClockCorrection(!settings.clockCorrection()); } });
     list.push({ label: 'Re-check clock', act: function () { checkClock(); overlay = true; closeMenu(); } });
@@ -486,7 +492,8 @@
   // Test hook (harmless on the TV).
   window.__midnight = {
     state: function () { return state; },
-    expected: function () { var t = now(); return C.position(schedule(t), t); },
+    expected: function () { var t = now(); return C.loopPosition(schedule(t), t, duration); },
+    guard: guard,
     video: video, settings: settings, clock: clock
   };
 

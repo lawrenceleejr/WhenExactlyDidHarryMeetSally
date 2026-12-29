@@ -5,7 +5,7 @@
 // Generates a 3-minute VP9 test clip with the "anchor" at 2:00 and runs the
 // app twice:
 //   desktop — Chromium as is (frame-accurate seeks, speed changes work);
-//   tv      — a pessimistic TV player, like the one that made the first
+//   tv      — with an LG webOS user agent and a pessimistic TV player, like the one that made the first
 //             version jump back once a second: seeks land on the keyframe
 //             before (keyframes every 10 s), changing playbackRate restarts
 //             from a keyframe and reads back as 1, and play() starts 200 ms late.
@@ -15,7 +15,11 @@
 //   3. it stays in sync, with no seek loop;
 //   4. the settings menu opens/closes and ◀▶ nudges the anchor;
 //   5. a missing first movie path falls back to the next one;
-//   6. at the end of the movie it goes round again, in sync.
+//   6. at the end of the movie it goes round again, in sync;
+//   7. (tv) if speed corrections are tried on a player whose speed changes
+//      restart from a keyframe, the app notices, turns them off for good,
+//      and recovers.
+const WEBOS_UA = 'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.128 Safari/537.36 WebAppManager';
 'use strict';
 const { chromium } = require('playwright');
 const { execFileSync } = require('child_process');
@@ -78,8 +82,9 @@ async function suite(browser, mode) {
   // The first movie path doesn't exist, so every run also exercises the fallback.
   const url = q => 'file://' + path.join(appDir, 'index.html') + '?' + new URLSearchParams({
     src: 'file:///nonexistent/movie.mp4,file://' + clip, anchor: String(ANCHOR), noClockCheck: '', ...q });
-  const newPage = async () => {
-    const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+  const newPage = async (ua) => {
+    const page = await browser.newPage({ viewport: { width: 1920, height: 1080 },
+      userAgent: ua || (tv ? WEBOS_UA : undefined) });
     if (tv) await page.addInitScript(TV_PLAYER);
     await page.addInitScript(COUNT_SEEKS);
     return page;
@@ -159,6 +164,28 @@ async function suite(browser, mode) {
     check(mode, 'goes round again at the end of the movie, in sync',
       s.state === 'playing' && s.expected < 20 && startPos > 160 && Math.abs(s.drift) < TOL,
       `started at ${startPos.toFixed(1)}s, now ${s.actual.toFixed(2)}s (expected ${s.expected.toFixed(2)})`);
+    await page.close();
+  }
+
+  // 7: the backstop — a non-webOS user agent, so speed corrections get tried on the bad player.
+  if (tv) {
+    const page = await newPage('Mozilla/5.0 (X11; Linux x86_64) Chrome/120 Safari/537.36');
+    await page.goto(url({ testIn: '40' }));
+    await waitPlaying(page, 15000);
+    let s, off = false;
+    const end = Date.now() + 40000;
+    while (Date.now() < end) {
+      await page.waitForTimeout(1000);
+      off = await page.evaluate(() => window.__midnight.guard.rateWorks === false);
+      if (off) break;
+    }
+    s = await waitPlaying(page, 20000);
+    await page.waitForTimeout(6000);
+    s = await sample(page);
+    const stored = await page.evaluate(() => localStorage.getItem('midnight.rateWorks'));
+    check(mode, 'speed changes that make the TV jump are detected, turned off for good, and it recovers',
+      off && stored === 'no' && s.state === 'playing' && Math.abs(s.drift) < TOL,
+      `rateWorks off=${off} stored=${stored} drift=${s.drift.toFixed(3)}s`);
     await page.close();
   }
 }

@@ -150,6 +150,11 @@ test('settings remember learned TV behaviour', () => {
   assert.strictEqual(st.playLatencyMs(), 184);
   assert.strictEqual(st.rateWorks(), false);
   st.setRateWorks(true); assert.strictEqual(st.rateWorks(), true);
+  const fresh = new C.Settings(fakeStorage());
+  assert.strictEqual(fresh.rateWorks(true), false, 'off by default on a webOS TV');
+  assert.strictEqual(fresh.rateWorks(false), null, 'tried by default elsewhere');
+  fresh.setRateWorks(null);
+  assert.strictEqual(fresh.rateWorks(true), null, 'an explicit "try" is kept on a TV');
 });
 
 // ── Repeat mode ────────────────────────────────────────────────────────────
@@ -240,14 +245,14 @@ test('guard: speed nudges are kept when they work', () => {
 test('guard: speed nudges are abandoned for good when they do nothing', () => {
   const g = new C.DriftGuard();
   g.restart(0);
-  let a;
-  for (let t = 3000; t < 20000; t += 1000) a = g.update(-0.5, t);   // nudging never helps
+  let t = 3000, a;
+  for (; t < 30000 && g.rateWorks !== false; t += 1000) a = g.update(-0.5, t);   // nudging never helps
   assert.strictEqual(g.rateWorks, false);
-  // From now on: small errors are tolerated, moderate ones re-sync (with back-off), never nudge.
-  assert.strictEqual(g.update(-0.1, 21000).kind, 'ok');
-  g.history = [];
-  g.update(-0.5, 30000);
-  assert.strictEqual(g.update(-0.5, 31000).kind, 'resync');
+  assert.deepStrictEqual(a, { kind: 'rate', rate: 1 }, 'speed goes back to normal when abandoned');
+  // From now on: never nudge; moderate errors re-sync (with back-off), small ones are tolerated.
+  assert.strictEqual(g.update(-0.5, t).kind, 'resync');
+  g.restart(t);
+  for (let u = t + 3000; u < t + 60000; u += 1000) assert.strictEqual(g.update(-0.1, u).kind, 'ok');
 });
 
 test('guard: disableRate (player seeked by itself) stops nudging immediately', () => {

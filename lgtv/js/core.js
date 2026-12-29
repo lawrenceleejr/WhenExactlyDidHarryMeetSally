@@ -319,12 +319,19 @@
     return isFinite(v) ? v : 0;
   };
   Settings.prototype.setPlayLatencyMs = function (ms) { this._set('playLatencyMs', Math.round(ms)); };
-  /** Learned: whether gentle speed changes work on this TV (true/false/null = unknown). */
-  Settings.prototype.rateWorks = function () {
+  /**
+   * Gentle speed corrections: true (they work), false (off), null (try them and see).
+   * Never chosen ⇒ off on webOS TVs (their players may restart from a keyframe
+   * when the speed changes), try elsewhere.
+   */
+  Settings.prototype.rateWorks = function (isTV) {
     var v = this._get('rateWorks');
-    return v === 'yes' ? true : v === 'no' ? false : null;
+    if (v === 'yes') return true;
+    if (v === 'no') return false;
+    if (v === 'try') return null;
+    return isTV ? false : null;
   };
-  Settings.prototype.setRateWorks = function (v) { this._set('rateWorks', v === null ? null : v ? 'yes' : 'no'); };
+  Settings.prototype.setRateWorks = function (v) { this._set('rateWorks', v === null ? 'try' : v ? 'yes' : 'no'); };
 
   /**
    * The schedule in force: the nearest midnight. A test/rehearsal target
