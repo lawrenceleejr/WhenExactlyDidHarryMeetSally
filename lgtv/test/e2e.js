@@ -42,8 +42,8 @@ execFileSync('ffmpeg', ['-v', 'error', '-y',
 const DURATION = 180;
 const ANCHOR = 120;
 
-const tvPlayer = ({ rateWorks, skew }) => `(() => {
-  const KF = t => Math.max(0, Math.floor((t - 3) / 10) * 10 + 3);
+const tvPlayer = ({ rateWorks, skew, kf = 10 }) => `(() => {
+  const KF = t => Math.max(0, Math.floor((t - 3) / ${kf}) * ${kf} + 3);
   const ct = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
   Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true,
     get() { return this.__reported != null ? this.__reported : ct.get.call(this); },
@@ -55,6 +55,19 @@ const tvPlayer = ({ rateWorks, skew }) => `(() => {
   HTMLMediaElement.prototype.play = function () {
     const el = this; return new Promise((res, rej) => setTimeout(() => play.call(el).then(res, rej), 200)); };
   ${skew ? `const realNow = Date.now, t0 = realNow(); Date.now = () => t0 + (realNow() - t0) * ${1 + skew};` : ''}
+})();`;
+// Like the real TV: the next seek made while paused is ignored (seeked still fires, position unchanged).
+// Installed first, so a TV emulation wraps it.
+const IGNORE_HOOK = `(() => {
+  const ct = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+  Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true, get: ct.get,
+    set(v) {
+      if (window.__ignoreNextPausedSeek && this.paused) {
+        window.__ignoreNextPausedSeek = false; window.__ignoredSeeks = (window.__ignoredSeeks || 0) + 1;
+        ct.set.call(this, ct.get.call(this)); return;
+      }
+      ct.set.call(this, v);
+    } });
 })();`;
 const COUNT_SEEKS = `window.__seeks = 0; document.addEventListener('seeking', () => window.__seeks++, true);`;
 
@@ -105,11 +118,12 @@ async function suite(browser, mode) {
   const url = q => 'file://' + path.join(appDir, 'index.html') + '?' + new URLSearchParams({
     src: 'file:///nonexistent/movie.mp4,file://' + clip, anchor: String(ANCHOR), noClockCheck: '', ...q });
   let learnedLatency = null;
-  const newPage = async (ua, seed) => {
+  const newPage = async (ua, seed, kf) => {
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 },
       userAgent: ua || (tv ? WEBOS_UA : undefined) });
+    await page.addInitScript(IGNORE_HOOK);
     if (seed) await page.addInitScript(`try { localStorage.setItem('midnight.playLatencyMs', '${seed}'); } catch (e) {}`);
-    if (tv) await page.addInitScript(tvPlayer({ rateWorks: !rateOff, skew: mode === 'tv-rate' ? 0.003 : 0 }));
+    if (tv) await page.addInitScript(tvPlayer({ rateWorks: !rateOff, skew: mode === 'tv-rate' ? 0.003 : 0, kf: kf || 10 }));
     await page.addInitScript(COUNT_SEEKS);
     return page;
   };
@@ -221,6 +235,34 @@ async function suite(browser, mode) {
     await page.close();
   }
 
+  // Pause 30 s, then resume with the first seek ignored (as the real TV does while paused): playback
+  // must come back within ~5 s, and the pause must not be learned as a "keyframe gap".
+  {
+    const page = await newPage(undefined, learnedLatency, 2);       // 2 s keyframes, like the re-encoded movie
+    await page.goto(url({ testIn: '60' }));
+    let s = await waitPlaying(page, 15000);
+    s = await waitSteady(page, TOL, 30000);
+    const gapBefore = await page.evaluate(() => window.__midnight.keyGap());
+    await page.keyboard.press('Enter');                               // pause
+    await page.waitForTimeout(30000);
+    await page.evaluate(() => { window.__ignoreNextPausedSeek = true; });
+    const t0 = Date.now();
+    await page.keyboard.press('Enter');                               // resume
+    let back = null;
+    while (Date.now() - t0 < 20000) {
+      s = await sample(page);
+      if (s.state === 'playing' && !s.paused && Math.abs(s.drift) < TOL) { back = (Date.now() - t0) / 1000; break; }
+      await page.waitForTimeout(100);
+    }
+    const after = await page.evaluate(() => ({ gap: window.__midnight.keyGap(), ignored: window.__ignoredSeeks || 0,
+      stored: parseFloat(localStorage.getItem('midnight.keyGap') || '0') }));
+    const bound = tv ? 6 : 5;
+    check(mode, `30 s pause, resume with the first seek ignored: playing in sync within ~${bound} s, keyGap not polluted`,
+      back !== null && back <= bound && after.ignored === 1 && after.gap === gapBefore && after.gap <= 3 && after.stored <= 3,
+      `back after ${back === null ? '—' : back.toFixed(1)} s, ignored seeks ${after.ignored}, keyGap ${gapBefore} → ${after.gap} (stored ${after.stored})`);
+    await page.close();
+  }
+
   // 6: countdown was 40 s ago → 2:40 of 3:00; watch it go round (a second launch: delay already learned).
   {
     const page = await newPage(undefined, learnedLatency);
@@ -265,6 +307,16 @@ async function features(browser) {
     const next = await page.textContent('#ccNext');
     check(mode, 'no "next midnight" line when no city is within 36 h', next === '' || /next: midnight in/.test(next), `"${next}"`);
     check(mode, 'no page errors (clock)', errs.length === 0, errs.join('; '));
+    await page.close();
+  }
+
+  // A keyGap polluted by the old bug (28.34 s on the real TV) is reset when the app loads.
+  {
+    const { page, errs } = await open({ keyGap: '28.34' }, { testIn: '900' });
+    const kg = await page.evaluate(() => ({ live: window.__midnight.keyGap(), stored: localStorage.getItem('midnight.keyGap') }));
+    check(mode, 'a saved keyGap above 3 s is reset on load', kg.live === 0 && parseFloat(kg.stored) === 0,
+      `live ${kg.live}, stored ${kg.stored}`);
+    check(mode, 'no page errors (keyGap reset)', errs.length === 0, errs.join('; '));
     await page.close();
   }
 

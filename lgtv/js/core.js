@@ -469,6 +469,7 @@
   flag('fireworks', true);        // fireworks from the clock at the countdown
   flag('worldMidnights', true);   // celebrate each time zone's midnight as it passes
   flag('clock24', false);         // 24-hour clock (default: 12-hour with am/pm)
+  flag('seekWhilePlaying', false); // learned: this TV ignores seeks while paused
 
   /** Manual clock adjustment (ms), added on top of everything else: for matching a clock you trust. */
   Settings.prototype.clockAdjustMs = function () {

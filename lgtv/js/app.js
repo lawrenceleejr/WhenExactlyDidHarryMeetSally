@@ -61,9 +61,11 @@
   var lastDrift = null;
   var guard = new C.DriftGuard(settings.rateWorks());
   var playLatencyMs = settings.playLatencyMs();   // learned: how late play() starts on this TV
-  var keyGap = settings.keyGap();                 // learned: longest keyframe gap seen
+  var KEYGAP_MAX = 3;                             // s; never aim further ahead than this by default
+  var keyGap = settings.keyGap();                 // learned: longest keyframe gap seen (capped)
+  if (keyGap > KEYGAP_MAX) { keyGap = 0; settings.setKeyGap(0); }   // undo values learned from failed seeks
   var lastSeek = null, syncPlayAt = null, ourSeek = false, rateProbed = false;
-  var stalls = 0, lastStallAt = null;
+  var stalls = 0, lastStallAt = null, seekFailures = 0;
   var MAX_LEAD = 30;                              // s; covers keyframes up to ~30 s apart
   var overlay = false, menuOpen = false, menuIndex = 0, editingAnchor = false;
   var rehearsalTod = 21 * 3600;
@@ -140,7 +142,8 @@
   }
 
   /** Probe start: see the module comment. */
-  function syncStart(lead) {
+  function syncStart(lead, attempt) {
+    attempt = attempt || 0;
     generation++;
     var gen = generation;
     video.pause();
@@ -151,6 +154,7 @@
     var t = now();
     var target = C.loopPosition(schedule(t), t + lead * 1000, duration);
     if (duration - target < 2) target = 0;         // too close to the end: start the next repeat
+    var before = video.currentTime;                // where it was paused, to tell if the seek took
     setState('starting');
     startingSince = Date.now();
     showPicture(false);
@@ -159,15 +163,28 @@
       ourSeek = false;
       if (gen !== generation) return;
       probe(gen, function (truePos) {
+        // The seek didn't take (some TVs ignore seeks while paused): the probe just played on from
+        // where it was paused. Don't learn anything from that — retry, seeking while playing.
+        var moved = C.loopDiff(truePos, before, duration);
+        var meant = C.loopDiff(target, before, duration);
+        if (moved > -0.3 && moved < 1.5 && meant > KEYGAP_MAX + 1.5) {
+          lastSeek = { asked: target, landed: truePos, wait: 0, failed: true };
+          seekFailures++;
+          if (!settings.seekWhilePlaying()) settings.setSeekWhilePlaying(true);
+          if (attempt < 2) syncStart(lead, attempt + 1);
+          else startPlayback(gen);       // give up gracefully: play from here
+          return;
+        }
         var tn = now();
         var ahead = C.loopDiff(truePos, C.loopPosition(schedule(tn), tn, duration), duration);
         lastSeek = { asked: target, landed: truePos, wait: ahead };
         var playIn = ahead * 1000 - playLatencyMs;
         if (playIn < 30) {
-          // Really started behind the target: remember how far back keyframes can be, aim further ahead.
+          // Really started behind the target (keyframe snapping): remember how far back, up to the cap,
+          // and aim further ahead this time.
           var back = C.loopDiff(target, truePos, duration);
-          if (back > keyGap) { keyGap = Math.min(MAX_LEAD, back); settings.setKeyGap(keyGap); }
-          if (lead < MAX_LEAD) syncStart(Math.min(MAX_LEAD, Math.max(lead * 2, keyGap + 1.5) + Math.max(0, -ahead)));
+          if (back > keyGap) { keyGap = Math.min(KEYGAP_MAX, back); settings.setKeyGap(keyGap); }
+          if (lead < MAX_LEAD) syncStart(Math.min(MAX_LEAD, Math.max(lead * 2, keyGap + 1.5) + Math.max(0, -ahead)), attempt);
           else startPlayback(gen);       // can't land ahead; play and let the controller cope
           return;
         }
@@ -175,10 +192,28 @@
         setTimeout(function () { startPlayback(gen); }, playIn);
       });
     };
-    video.addEventListener('seeked', onSeeked);
-    ourSeek = true;
-    video.currentTime = target;
+    function doSeek() {
+      if (gen !== generation) return;
+      video.addEventListener('seeked', onSeeked);
+      ourSeek = true;
+      video.currentTime = target;
+    }
+    if (settings.seekWhilePlaying()) {
+      // This TV ignores seeks while paused: start it (hidden, muted), then seek once it's moving.
+      var p = video.play();
+      if (p && p.catch) p.catch(function () {});
+      var t0 = Date.now(), last = video.currentTime;
+      var iv = setInterval(function () {
+        if (gen !== generation) { clearInterval(iv); return; }
+        var c = video.currentTime;
+        if ((!video.paused && c > last + 0.001) || Date.now() - t0 > 2500) { clearInterval(iv); doSeek(); }
+        last = c;
+      }, 40);
+    } else {
+      doSeek();
+    }
   }
+
 
   /**
    * Play (muted, hidden) until the position genuinely advances, then pause and
@@ -661,12 +696,13 @@
     }
     if (lastSeek) {
       rows.push(row('last seek', 'asked ' + C.formatTimecode(lastSeek.asked, 2) + ' \u2192 landed ' +
-        C.formatTimecode(lastSeek.landed, 2) + ', held ' + Math.max(0, lastSeek.wait).toFixed(1) + ' s'));
+        C.formatTimecode(lastSeek.landed, 2) + (lastSeek.failed ? ', seek ignored — retried' : ', held ' + Math.max(0, lastSeek.wait).toFixed(1) + ' s')));
     }
     rows.push(row('speed', guard.rateWorks === false ? 'correction off' :
       (guard.rate === 1 ? '1.000' : guard.rate.toFixed(3)) + (guard.rateWorks ? '   correction on' : '   correction being tested')));
     rows.push(row('re-syncs', guard.resyncs + ' mid-play   start delay ' + Math.round(playLatencyMs) + ' ms   keyframe gap ' + keyGap.toFixed(1) + ' s'));
-    rows.push(row('stalls', stalls + (lastStallAt ? '   last ' + clockStr(lastStallAt) : '')));
+    rows.push(row('stalls', stalls + (lastStallAt ? '   last ' + clockStr(lastStallAt) : '') +
+      '   ignored seeks ' + seekFailures + (settings.seekWhilePlaying() ? ' (now seeking while playing)' : '')));
     var zone = settings.timeZone();
     rows.push(row('time zone', zone ? zone.name + ' (' + C.offsetLabel(zone.offsetMin) + ')'
       : 'TV setting (' + C.offsetLabel(C.localOffsetMin(t)) + ')'));
@@ -711,6 +747,7 @@
     state: function () { return state; },
     expected: function () { var t = now(); return C.loopPosition(schedule(t), t, duration); },
     guard: guard,
+    keyGap: function () { return keyGap; },
     fireworks: fireworks,
     celebrate: function (name) { if (name) celebrateWorld(name); else celebrateHome(); },
     appNow: function () { return now(); },

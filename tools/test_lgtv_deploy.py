@@ -41,7 +41,12 @@ uri = next(a for a in args if a.startswith("luna://"))
 payload = json.loads(args[-1])
 apps = os.path.join(root, "media/developer/apps")
 def say(o): print(json.dumps(o), flush=True)
-if uri.endswith("/dev/install"):
+def event(name):
+    with open(os.path.join(root, "events"), "a") as f: f.write(f"{name} {time.time():.3f}\n")
+if uri.endswith("/closeByAppId"):
+    event("close")
+    say({"returnValue": True})
+elif uri.endswith("/dev/install"):
     data = open(payload["ipkUrl"], "rb").read()
     assert data[:8] == b"!<arch>\n", "not an ar archive"
     i, members, order = 8, {}, []
@@ -61,12 +66,14 @@ if uri.endswith("/dev/install"):
     if hasattr(tarfile, "data_filter"): t.extractall(apps, filter="data")
     else: t.extractall(apps)
     time.sleep(0.5)
+    event("installed")
     say({"returnValue": True, "details": {"state": "installed", "packageId": pkg}})
     time.sleep(60)   # like `luna-send -i`: stays subscribed until its -w timeout
 elif uri.endswith("/dev/remove"):
     shutil.rmtree(os.path.join(apps, "usr/palm/applications", payload["id"]), ignore_errors=True)
     say({"returnValue": True})
 elif uri.endswith("/launch"):
+    event("launch")
     open(os.path.join(root, "launched"), "w").write(payload["id"])
     say({"returnValue": True})
 else:
@@ -168,6 +175,7 @@ class DeployAgainstFakeTV(unittest.TestCase):
         cmd = [sys.executable, str(DEPLOY), args[0], "--tv", "127.0.0.1", *self.tv.ssh_args(),
                "--tv-root", str(self.root), *args[1:], *override]
         env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
+        env["MIDNIGHT_LAUNCH_DELAY"] = "2.5"
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=env)
         out = p.stdout + p.stderr
         if expect_ok and p.returncode != 0:
@@ -190,6 +198,13 @@ class DeployAgainstFakeTV(unittest.TestCase):
         self.assertIn("hard link", out)
         self.assertEqual((self.root / "launched").read_text(), APP_ID)
         self.assertFalse(list((self.root / "tmp").glob("midnight-*.ipk")), "temp ipk should be cleaned up")
+        # Closed before installing; launched only after a pause, so the home screen can't end up on top.
+        ev = [l.split() for l in (self.root / "events").read_text().splitlines()]
+        names = [e[0] for e in ev]
+        self.assertEqual(names[:3], ["close", "installed", "launch"], names)
+        t = {e[0]: float(e[1]) for e in ev}
+        self.assertGreaterEqual(t["launch"] - t["installed"], 2.0, "waits before launching")
+        self.assertIn("Waiting", out)
 
     def test_2_reinstall_skips_upload_and_relinks(self):
         out = self.run_deploy("install", "--movie", str(self.movie))

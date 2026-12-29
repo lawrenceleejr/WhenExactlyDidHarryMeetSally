@@ -55,6 +55,7 @@ TV_STORE = "/media/developer/midnight"
 TV_DEVMODE_FLAG = "/var/luna/preferences/devmode_enabled"
 TV_DEVMODE_APP = "/media/cryptofs/apps/usr/palm/applications/com.palmdts.devmode"
 TV_USB_ROOTS = ["/tmp/usb", "/mnt/media", "/media/usb"]
+LAUNCH_DELAY_S = float(os.environ.get("MIDNIGHT_LAUNCH_DELAY", "4"))
 
 
 def log(msg: str = "") -> None:
@@ -354,6 +355,7 @@ class TV:
             log(f"  anchor built in: {a.anchor}")
         ipk_tv = f"{self.tmp}/midnight-{secrets.token_hex(3)}.ipk"
         self.sh.upload(ipk, ipk_tv)
+        self.close_app()
 
         payload = json.dumps({"id": "com.ares.defaultName", "ipkUrl": ipk_tv, "subscribe": True})
         logf = f"{self.tmp}/midnight-install.log"
@@ -448,6 +450,12 @@ class TV:
             die(f"couldn't place the movie in the app: {mode.strip()}")
         log(f"  movie in the app via {mode.strip()} → {TV_STORE}/movie.mp4")
 
+    def close_app(self) -> None:
+        """Close the app if it's running, so the installer isn't replacing a live app."""
+        payload = json.dumps({"id": self.args.app_id})
+        self.sh.run(f"luna-send -n 1 -w 5000 'luna://com.webos.applicationManager/closeByAppId' {shlex.quote(payload)}",
+                    timeout=20)
+
     def launch(self) -> None:
         payload = json.dumps({"id": self.args.app_id})
         out = self.sh.ok(f"luna-send -n 1 -w 10000 'luna://com.webos.applicationManager/launch' {shlex.quote(payload)}")
@@ -526,6 +534,9 @@ def main(argv=None) -> None:
             tv.install_app()
             tv.place_movie(upload=not args.no_movie)
             if args.launch:
+                # Give the TV a moment after installing, or its home screen can end up on top of the app.
+                log(f"Waiting {LAUNCH_DELAY_S} s before launching …")
+                time.sleep(LAUNCH_DELAY_S)
                 tv.launch()
             log("\nDone. On the TV: open Midnight. ▼ › Test: countdown in 3 min to check timing.")
         elif args.cmd == "status":

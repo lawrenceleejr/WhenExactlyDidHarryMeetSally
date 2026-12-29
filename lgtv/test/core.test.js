@@ -352,6 +352,9 @@ test('clock format: 12-hour with am/pm by default, or 24-hour', () => {
   assert.strictEqual(st.clock24(), false);
   st.setClock24(true);
   assert.strictEqual(st.clock24(), true);
+  assert.strictEqual(st.seekWhilePlaying(), false);
+  st.setSeekWhilePlaying(true);
+  assert.strictEqual(st.seekWhilePlaying(), true);
 });
 
 test('settings: time zone and display options', () => {
