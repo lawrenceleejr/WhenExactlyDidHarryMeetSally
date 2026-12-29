@@ -2,12 +2,20 @@
 //
 //   node lgtv/test/e2e.js            (needs ffmpeg and Playwright)
 //
-// Generates a 3-minute VP9 test clip with the "anchor" at 2:00, then checks:
-//   1. launched mid-movie it locks on to where it should be;
-//   2. pause → wait → resume jumps ahead and is still in sync;
-//   3. launched before the start time it waits, then starts by itself on time;
+// Generates a 3-minute VP9 test clip with the "anchor" at 2:00 and runs the
+// app twice:
+//   desktop — Chromium as is (frame-accurate seeks, speed changes work);
+//   tv      — a pessimistic TV player, like the one that made the first
+//             version jump back once a second: seeks land on the keyframe
+//             before (keyframes every 10 s), changing playbackRate restarts
+//             from a keyframe and reads back as 1, and play() starts 200 ms late.
+// Checks, in both:
+//   1. it starts playing straight away, in sync (repeat mode: no start screen);
+//   2. pause → wait → resume jumps ahead and is in sync;
+//   3. it stays in sync, with no seek loop;
 //   4. the settings menu opens/closes and ◀▶ nudges the anchor;
-//   5. a missing first movie path falls back to the next one.
+//   5. a missing first movie path falls back to the next one;
+//   6. at the end of the movie it goes round again, in sync.
 'use strict';
 const { chromium } = require('playwright');
 const { execFileSync } = require('child_process');
@@ -23,103 +31,141 @@ execFileSync('ffmpeg', ['-v', 'error', '-y',
   '-f', 'lavfi', '-i', 'sine=f=440:sample_rate=48000',
   '-t', '180', '-c:v', 'libvpx-vp9', '-b:v', '150k', '-deadline', 'realtime', '-cpu-used', '8',
   '-c:a', 'libopus', '-b:a', '32k', clip]);
-
+const DURATION = 180;
 const ANCHOR = 120;
-const TOL = 0.12;   // seconds; what we expect after the drift guard settles
+
+const TV_PLAYER = `(() => {
+  const KF = t => Math.max(0, Math.floor((t - 3) / 10) * 10 + 3);
+  const ct = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+  Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true,
+    get() { return ct.get.call(this); }, set(v) { ct.set.call(this, KF(v)); } });
+  Object.defineProperty(HTMLMediaElement.prototype, 'playbackRate', { configurable: true,
+    get() { return 1; }, set(v) { if (v !== 1) ct.set.call(this, KF(ct.get.call(this))); } });
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    const el = this; return new Promise((res, rej) => setTimeout(() => play.call(el).then(res, rej), 200)); };
+})();`;
+const COUNT_SEEKS = `window.__seeks = 0; document.addEventListener('seeking', () => window.__seeks++, true);`;
+
 let failures = 0;
-function check(name, ok, detail) {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`);
+function check(mode, name, ok, detail) {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  [${mode}] ${name}${detail ? '  — ' + detail : ''}`);
   if (!ok) failures++;
 }
 
 async function sample(page) {
-  return page.evaluate(() => {
-    const m = window.__midnight;
-    return { state: m.state(), expected: m.expected(), actual: m.video.currentTime, paused: m.video.paused, rate: m.video.playbackRate };
-  });
+  return page.evaluate((D) => {
+    const m = window.__midnight, e = m.expected(), a = m.video.currentTime;
+    let d = (a - e) % D; if (d > D / 2) d -= D; if (d < -D / 2) d += D;
+    return { state: m.state(), expected: e, actual: a, drift: d, paused: m.video.paused, seeks: window.__seeks };
+  }, DURATION);
 }
 
-(async () => {
-  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-  // The first movie path doesn't exist, so every run also exercises the fallback.
-  const url = q => 'file://' + path.join(appDir, 'index.html') + '?' + new URLSearchParams({ src: 'file:///nonexistent/movie.mp4,file://' + clip, anchor: String(ANCHOR), noClockCheck: '', ...q });
+async function waitPlaying(page, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const s = await sample(page);
+    if (s.state === 'playing' && !s.paused) return s;
+    await page.waitForTimeout(250);
+  }
+  return sample(page);
+}
 
-  // 1 + 2: countdown in 30 s → we're at 1:30 in the movie.
-  {
+async function suite(browser, mode) {
+  const tv = mode === 'tv';
+  const TOL = tv ? 0.26 : 0.12;   // without working speed nudges the app tolerates up to 0.25 s
+  const settle = tv ? 6000 : 4000;
+  // The first movie path doesn't exist, so every run also exercises the fallback.
+  const url = q => 'file://' + path.join(appDir, 'index.html') + '?' + new URLSearchParams({
+    src: 'file:///nonexistent/movie.mp4,file://' + clip, anchor: String(ANCHOR), noClockCheck: '', ...q });
+  const newPage = async () => {
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+    if (tv) await page.addInitScript(TV_PLAYER);
+    await page.addInitScript(COUNT_SEEKS);
+    return page;
+  };
+
+  // 1–5: countdown in 30 s → 1:30 into the movie.
+  {
+    const page = await newPage();
     const errs = []; page.on('pageerror', e => errs.push(e.message));
     await page.goto(url({ testIn: '30' }));
-    await page.waitForTimeout(5000);
-    let s = await sample(page);
-    check('locks on mid-movie', s.state === 'playing' && Math.abs(s.actual - s.expected) < TOL,
-      `state=${s.state} drift=${(s.actual - s.expected).toFixed(3)}s at ${s.expected.toFixed(2)}s`);
+    let s = await waitPlaying(page, 15000);
+    await page.waitForTimeout(settle);
+    s = await sample(page);
+    const cardHidden = !(await page.isVisible('#card'));
+    check(mode, 'plays straight away, in sync (no start screen)',
+      s.state === 'playing' && cardHidden && Math.abs(s.drift) < TOL,
+      `state=${s.state} drift=${s.drift.toFixed(3)}s at ${s.expected.toFixed(2)}s`);
+
+    let seeks0 = s.seeks, worst = 0;
+    for (let i = 0; i < 10; i++) { await page.waitForTimeout(1000); s = await sample(page); worst = Math.max(worst, Math.abs(s.drift)); }
+    check(mode, 'stays in sync, no seek loop', worst < TOL && s.seeks - seeks0 <= 1,
+      `worst drift ${worst.toFixed(3)}s, ${s.seeks - seeks0} seeks in 10 s`);
 
     await page.keyboard.press('Enter');          // OK → pause
     await page.waitForTimeout(4000);
     s = await sample(page);
     const pausedAt = s.actual;
-    check('pause holds the frame', s.state === 'paused' && s.paused, `state=${s.state}`);
-    await page.screenshot({ path: path.join(work, 'paused.png') });
+    check(mode, 'pause holds the frame', s.state === 'paused' && s.paused, `state=${s.state}`);
 
     await page.waitForTimeout(400);
     await page.keyboard.press('Enter');          // OK → resume, jumping ahead
-    await page.waitForTimeout(4000);
+    s = await waitPlaying(page, 20000);           // the TV may hold up to a keyframe gap first
+    await page.waitForTimeout(settle);
     s = await sample(page);
-    check('resume jumps ahead and stays in sync',
-      s.state === 'playing' && s.actual - pausedAt > 7 && Math.abs(s.actual - s.expected) < TOL,
-      `jumped ${(s.actual - pausedAt).toFixed(2)}s, drift=${(s.actual - s.expected).toFixed(3)}s`);
+    check(mode, 'resume jumps ahead and is in sync',
+      s.state === 'playing' && s.actual - pausedAt > 7 && Math.abs(s.drift) < TOL,
+      `jumped ${(s.actual - pausedAt).toFixed(2)}s, drift=${s.drift.toFixed(3)}s`);
 
-    // Sustained: sample a few times over 6 s.
-    let worst = 0;
-    for (let i = 0; i < 6; i++) { await page.waitForTimeout(1000); s = await sample(page); worst = Math.max(worst, Math.abs(s.actual - s.expected)); }
-    check('stays in sync', worst < TOL, `worst drift ${worst.toFixed(3)}s`);
-
-    // 4: menu
+    // Menu: ▼ opens; rows: Test 1, Test 3, Test 10, Rehearsal, Back to midnight, Anchor.
     await page.keyboard.press('ArrowDown');
     const menuShown = await page.isVisible('#menu');
     const before = await page.evaluate(() => window.__midnight.settings.anchor());
-    // Rows: Test 1, Test 3, Test 10, Rehearsal, Back to midnight (a test target is set), Anchor
     for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowDown');
     const focused = await page.textContent('#menuItems li.focus');
     await page.keyboard.press('ArrowRight');
     const after = await page.evaluate(() => window.__midnight.settings.anchor());
-    await page.screenshot({ path: path.join(work, 'menu.png') });
+    await page.screenshot({ path: path.join(work, `${mode}-menu.png`) });
     await page.keyboard.press('Escape');
     const menuHidden = !(await page.isVisible('#menu'));
-    check('menu opens, ▶ on Anchor adds 0.1 s, BACK closes',
+    check(mode, 'menu opens, ▶ on Anchor adds 0.1 s, BACK closes',
       menuShown && /Anchor/.test(focused) && Math.abs(after - before - 0.1) < 1e-6 && menuHidden,
       `focused="${focused}" anchor ${before}→${after}`);
 
-    await page.waitForTimeout(3500);   // drift guard absorbs the 0.1 s change smoothly
+    seeks0 = (await sample(page)).seeks;
+    await page.waitForTimeout(4000);
     s = await sample(page);
-    check('anchor nudge absorbed without a jump', s.state === 'playing' && Math.abs(s.actual - s.expected) < TOL,
-      `drift=${(s.actual - s.expected).toFixed(3)}s rate=${s.rate}`);
+    check(mode, 'anchor nudge handled without a seek loop', s.state === 'playing' && Math.abs(s.drift) < TOL && s.seeks - seeks0 <= 1,
+      `drift=${s.drift.toFixed(3)}s, ${s.seeks - seeks0} seeks`);
 
-    await page.keyboard.press('ArrowUp');   // status overlay
+    await page.keyboard.press('ArrowUp');   // status readout
     await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(work, 'status.png') });
+    await page.screenshot({ path: path.join(work, `${mode}-status.png`) });
     const statusText = await page.textContent('#status');
-    check('falls back to the second movie path when the first is missing', /clip\.webm/.test(statusText));
-    check('no page errors', errs.length === 0, errs.join('; '));
+    check(mode, 'falls back to the second movie path when the first is missing', /clip\.webm/.test(statusText));
+    check(mode, 'no page errors', errs.length === 0, errs.join('; '));
     await page.close();
   }
 
-  // 3: countdown in 126 s → movie starts in 6 s.
+  // 6: countdown was 52 s ago → 2:52 of 3:00; watch it go round.
   {
-    const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
-    await page.goto(url({ testIn: '126' }));
-    await page.waitForTimeout(1500);
-    let s = await sample(page);
-    const cardText = await page.textContent('#cardSub');
-    await page.screenshot({ path: path.join(work, 'waiting.png') });
-    check('waits with a countdown card before the start time', s.state === 'waiting' && /begins in/.test(cardText), `"${cardText}"`);
-    await page.waitForTimeout(7500);
+    const page = await newPage();
+    await page.goto(url({ testIn: '-52' }));
+    let s = await waitPlaying(page, 15000);
+    const startPos = s.expected;
+    await page.waitForTimeout(14000);
     s = await sample(page);
-    check('starts by itself on time', s.state === 'playing' && Math.abs(s.actual - s.expected) < TOL && s.expected > 2.5,
-      `pos=${s.actual.toFixed(2)} expected=${s.expected.toFixed(2)}`);
+    check(mode, 'goes round again at the end of the movie, in sync',
+      s.state === 'playing' && s.expected < 20 && startPos > 160 && Math.abs(s.drift) < TOL,
+      `started at ${startPos.toFixed(1)}s, now ${s.actual.toFixed(2)}s (expected ${s.expected.toFixed(2)})`);
     await page.close();
   }
+}
 
+(async () => {
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  for (const mode of ['desktop', 'tv']) await suite(browser, mode);
   await browser.close();
   console.log(`\nscreenshots in ${work}`);
   process.exit(failures ? 1 : 0);

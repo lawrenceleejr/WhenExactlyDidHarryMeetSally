@@ -203,6 +203,13 @@ class DeployAgainstFakeTV(unittest.TestCase):
         self.assertIn("uploading", out)
         self.assertEqual((self.root / "media/developer/midnight/movie.mp4").read_bytes(), self.movie.read_bytes())
 
+    def test_3b_app_only_update_keeps_and_relinks_movie(self):
+        out = self.run_deploy("install", "--no-movie")
+        self.assertIn("keeping the one already on the TV", out)
+        self.assertNotIn("uploading", out)
+        store = self.root / "media/developer/midnight/movie.mp4"
+        self.assertEqual(os.stat(self.app / "movie/movie.mp4").st_ino, os.stat(store).st_ino)
+
     def test_4_status(self):
         out = self.run_deploy("status")
         self.assertIn("app: installed", out)

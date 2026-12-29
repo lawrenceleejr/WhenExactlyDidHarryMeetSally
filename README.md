@@ -1,17 +1,26 @@
 # WhenExactlyDidHarryMeetSally
 
 Play *When Harry Met Sally…* so that the crowd's countdown shout, "Happy New
-Year!", lands exactly at **00:00:00**. Pausing doesn't break it: pressing
-play again jumps ahead to where the movie should be, like pausing live TV.
+Year!", lands exactly at **00:00:00**.
+
+The movie plays **on repeat** all evening. The repeat that happens to be
+playing at midnight hits the shout exactly. Pausing doesn't break it:
+pressing play again jumps ahead to where the movie should be, like pausing
+live TV.
 
 ```
-position(now) = anchor − (midnight − now)
+position(now) = (anchor − (midnight − now))  mod  movie length
 ```
 
-Launching, resuming, returning to the app and changing a setting all do the
-same thing: seek to where the movie should be a moment from now, wait for
-that moment, then play. A once-a-second check trims any remaining error by
-playing ±5 % faster or slower, with the pitch kept the same.
+Launching, resuming, returning to the app, changing a setting and reaching
+the end of a repeat all do the same thing:
+1. Seek a little **ahead** of where the movie should be.
+2. Read back where the TV actually landed. TV players often snap to a
+   keyframe.
+3. Hold that frame until the clock reaches it, then play.
+
+After that, a drift guard trims small errors with gentle ±5 % speed changes,
+if the TV supports them. It never re-seeks in a loop.
 
 **At the party only the TV is involved.** A computer is needed once, before
 the party, to install the app. The design notes are in [PLAN.md](PLAN.md).
@@ -78,9 +87,11 @@ audio, at most 1080p. Sources over 4 GB are re-encoded to HEVC. Add `--small`
 to force a ~1.5 GB encode, or `--preview` for a tiny 480p copy with
 identical timing.
 
-### 3. Measure the anchor
+### 3. The anchor
 The anchor is the timecode where the crowd finishes "…two, one" and shouts
-"Happy New Year!". Measure it on the file from step 2:
+"Happy New Year!". **The app's built-in anchor is `1:29:33`**, measured on
+our `movie.mp4`. Only re-measure if you use a different file, measuring on
+the file from step 2:
 ```bash
 mpv --osd-fractions --osd-level=3 --start=1:24:00 lgtv/movie/movie.mp4
 ```
@@ -93,7 +104,7 @@ Note the time to about 0.05 s.
 
 ### 4. Install
 ```bash
-tools/lgtv_deploy.py install --tv 192.168.1.50 --anchor 1:26:13.42 --launch
+tools/lgtv_deploy.py install --tv 192.168.1.50 --launch
 ```
 
 What this does:
@@ -151,8 +162,9 @@ ssh root@TV 'ln /media/developer/midnight/movie.mp4 /media/developer/apps/usr/pa
 </details>
 
 ### 5. Using it
-Open **Midnight** on the TV any time before about 22:30. It shows "begins in
-mm:ss" and starts by itself.
+Open **Midnight** on the TV whenever you like. It starts playing straight
+away, wherever the repeat schedule is right now, and loops all evening.
+During a test countdown, a small note in the corner says so.
 
 | LG remote | does |
 |---|---|
@@ -186,6 +198,34 @@ it worse.
 3. Press HOME and reopen the app. Switch the TV off and on. Both should come
    back in sync.
 4. Do one full rehearsal from 0:00, using *Rehearsal* set to an evening time.
+
+### If playback jumps around
+The first version jumped back about once a second on a real LG TV. That
+TV's player doesn't land exactly where it's asked to seek, and the old sync
+loop kept re-seeking. The app now reads back where each seek landed and
+never re-seeks in a loop.
+
+To update just the app and keep the movie that's already on the TV:
+```bash
+tools/lgtv_deploy.py install --tv 192.168.1.50 --no-movie --launch
+```
+
+Press **▲** on the TV for the status readout:
+
+| row | shows |
+|---|---|
+| *last seek* | where the TV landed compared with where it was asked to go |
+| *held* | how long it waited for the clock to catch up |
+| *speed nudges* | whether the TV supports gentle speed changes; the app finds out by itself and remembers |
+| *re-syncs* | how many corrective seeks it has made |
+| *start delay* | the play-button lag it has learned for this TV |
+
+After a resume, the app may hold the frame for a few seconds ("Syncing —
+resumes in 3 s"). The longest hold is the gap between keyframes in your
+file. To see that gap, list the keyframe times for one minute of the movie:
+```bash
+ffprobe -v error -select_streams v -skip_frame nokey -show_entries frame=pts_time -of csv=p=0 -read_intervals 600%+60 lgtv/movie/movie.mp4
+```
 
 ### Not rooted?
 Use LG's Developer Mode instead:

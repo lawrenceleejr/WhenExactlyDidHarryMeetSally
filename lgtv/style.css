@@ -22,6 +22,11 @@ html, body {
   text-shadow: 0 0 6px #000, 0 0 2px #000; font-variant-numeric: tabular-nums;
 }
 
+#banner {
+  position: absolute; right: 96px; bottom: 64px; font-size: 22px; color: #e3b25a;
+  text-shadow: 0 0 6px #000, 0 0 2px #000;
+}
+
 #status {
   position: absolute; left: 96px; top: 54px; margin: 0;
   font: 24px/1.45 "Courier New", monospace; color: #eee;

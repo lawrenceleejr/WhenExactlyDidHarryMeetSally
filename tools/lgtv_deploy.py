@@ -373,7 +373,7 @@ class TV:
             die(f"install didn't take (no matching {self.app_dir}/build.txt). Installer said:\n{out.strip()}")
         log(f"  installed in {TV_APPS}/{a.app_id}")
 
-    def place_movie(self) -> None:
+    def place_movie(self, upload: bool = True) -> None:
         a, sh, q = self.args, self.sh, shlex.quote
         link = f"{self.app_dir}/movie/movie.mp4"
         sh.ok(f"mkdir -p {q(self.app_dir)}/movie")
@@ -394,12 +394,25 @@ class TV:
             log(f"Movie: playing from USB ({src}). If the app says it can't load it, re-run without --usb.")
             return
 
+        stored = f"{self.store}/movie.mp4"
+        if not upload:
+            # Reinstalling the app wiped its folder: re-link the movie that's already stored.
+            rc, _ = sh.run(f"test -f {q(stored)}")
+            if rc != 0:
+                log("Movie: none stored on the TV yet — run install without --no-movie once.")
+                return
+            log("Movie: keeping the one already on the TV.")
+        else:
+            self._upload_movie(stored)
+        self._link_movie(stored, link)
+
+    def _upload_movie(self, stored: str) -> None:
+        a, sh, q = self.args, self.sh, shlex.quote
         movie = Path(a.movie)
         if not movie.is_file():
             die(f"{movie} not found. Run tools/prepare_movie.sh first, or pass --movie.")
         st = movie.stat()
         signature = f"{movie.name} {st.st_size} {int(st.st_mtime)}"
-        stored = f"{self.store}/movie.mp4"
         _, have = sh.run(f"cat {q(stored)}.src 2>/dev/null; echo; stat -c %s {q(stored)} 2>/dev/null")
         have_lines = have.strip().split("\n")
         if len(have_lines) >= 2 and have_lines[0] == signature and have_lines[-1].strip() == str(st.st_size):
@@ -423,6 +436,8 @@ class TV:
                 die(f"upload incomplete ({got.strip()} of {st.st_size} bytes). Try again.")
             sh.ok(f"mv {q(part)} {q(stored)} && echo {q(signature)} > {q(stored)}.src")
 
+    def _link_movie(self, stored: str, link: str) -> None:
+        sh, q = self.sh, shlex.quote
         # Hard link (no extra space, survives app reinstalls); else symlink; else copy.
         rc, mode = sh.run(f"rm -f {q(link)}; "
                           f"if ln {q(stored)} {q(link)} 2>/dev/null; then echo hard link; "
@@ -482,7 +497,7 @@ def main(argv=None) -> None:
     sp.add_argument("--movie", default=str(DEFAULT_MOVIE), help="movie file (default lgtv/movie/movie.mp4)")
     sp.add_argument("--usb", action="store_true", help="play the movie from a USB stick instead of internal storage")
     sp.add_argument("--usb-path", help="exact path of the movie on the TV's USB drive")
-    sp.add_argument("--no-movie", action="store_true", help="update the app only")
+    sp.add_argument("--no-movie", action="store_true", help="update the app only (keeps the movie already on the TV)")
     sp.add_argument("--launch", action="store_true", help="open the app afterwards")
 
     for name, desc in [("status", "show what's on the TV"), ("launch", "open the app on the TV")]:
@@ -508,8 +523,7 @@ def main(argv=None) -> None:
         if args.cmd == "install":
             tv.checks()
             tv.install_app()
-            if not args.no_movie:
-                tv.place_movie()
+            tv.place_movie(upload=not args.no_movie)
             if args.launch:
                 tv.launch()
             log("\nDone. On the TV: open Midnight. ▼ › Test: countdown in 3 min to check timing.")
