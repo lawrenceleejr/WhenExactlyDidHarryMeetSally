@@ -75,6 +75,19 @@ async function waitPlaying(page, ms) {
   return sample(page);
 }
 
+/** Wait until playing and within `tol` for 5 s in a row; returns the last sample and how long it took. */
+async function waitSteady(page, tol, ms) {
+  const t0 = Date.now();
+  let good = 0, s;
+  while (Date.now() - t0 < ms) {
+    await page.waitForTimeout(1000);
+    s = await sample(page);
+    good = s.state === 'playing' && !s.paused && Math.abs(s.drift) < tol ? good + 1 : 0;
+    if (good >= 5) break;
+  }
+  return Object.assign(s, { took: (Date.now() - t0) / 1000, steady: good >= 5 });
+}
+
 async function suite(browser, mode) {
   const tv = mode === 'tv';
   const TOL = tv ? 0.26 : 0.12;   // without working speed nudges the app tolerates up to 0.25 s
@@ -82,9 +95,11 @@ async function suite(browser, mode) {
   // The first movie path doesn't exist, so every run also exercises the fallback.
   const url = q => 'file://' + path.join(appDir, 'index.html') + '?' + new URLSearchParams({
     src: 'file:///nonexistent/movie.mp4,file://' + clip, anchor: String(ANCHOR), noClockCheck: '', ...q });
-  const newPage = async (ua) => {
+  let learnedLatency = null;
+  const newPage = async (ua, seed) => {
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 },
       userAgent: ua || (tv ? WEBOS_UA : undefined) });
+    if (seed) await page.addInitScript(`try { localStorage.setItem('midnight.playLatencyMs', '${seed}'); } catch (e) {}`);
     if (tv) await page.addInitScript(TV_PLAYER);
     await page.addInitScript(COUNT_SEEKS);
     return page;
@@ -96,12 +111,14 @@ async function suite(browser, mode) {
     const errs = []; page.on('pageerror', e => errs.push(e.message));
     await page.goto(url({ testIn: '30' }));
     let s = await waitPlaying(page, 15000);
-    await page.waitForTimeout(settle);
-    s = await sample(page);
     const cardHidden = !(await page.isVisible('#card'));
-    check(mode, 'plays straight away, in sync (no start screen)',
-      s.state === 'playing' && cardHidden && Math.abs(s.drift) < TOL,
-      `state=${s.state} drift=${s.drift.toFixed(3)}s at ${s.expected.toFixed(2)}s`);
+    // First launch on a TV: it may re-sync once while it learns the play-button delay.
+    s = await waitSteady(page, TOL, 40000);
+    const resyncs = await page.evaluate(() => window.__midnight.guard.resyncs);
+    check(mode, 'plays straight away and settles in sync (no start screen)',
+      s.steady && cardHidden && s.took < 30 && resyncs <= 1,
+      `drift=${s.drift.toFixed(3)}s after ${s.took.toFixed(0)}s, ${resyncs} re-sync(s)`);
+    learnedLatency = await page.evaluate(() => localStorage.getItem('midnight.playLatencyMs'));
 
     let seeks0 = s.seeks, worst = 0;
     for (let i = 0; i < 10; i++) { await page.waitForTimeout(1000); s = await sample(page); worst = Math.max(worst, Math.abs(s.drift)); }
@@ -119,8 +136,8 @@ async function suite(browser, mode) {
     s = await waitPlaying(page, 20000);           // the TV may hold up to a keyframe gap first
     await page.waitForTimeout(settle);
     s = await sample(page);
-    check(mode, 'resume jumps ahead and is in sync',
-      s.state === 'playing' && s.actual - pausedAt > 7 && Math.abs(s.drift) < TOL,
+    check(mode, 'resume jumps ahead and is in sync (learned start delay applied)',
+      s.state === 'playing' && s.actual - pausedAt > 7 && Math.abs(s.drift) < (tv ? 0.1 : TOL),
       `jumped ${(s.actual - pausedAt).toFixed(2)}s, drift=${s.drift.toFixed(3)}s`);
 
     // Menu: ▼ opens; rows: Test 1, Test 3, Test 10, Rehearsal, Back to midnight, Anchor.
@@ -153,9 +170,9 @@ async function suite(browser, mode) {
     await page.close();
   }
 
-  // 6: countdown was 52 s ago → 2:52 of 3:00; watch it go round.
+  // 6: countdown was 52 s ago → 2:52 of 3:00; watch it go round (a second launch: delay already learned).
   {
-    const page = await newPage();
+    const page = await newPage(undefined, learnedLatency);
     await page.goto(url({ testIn: '-52' }));
     let s = await waitPlaying(page, 15000);
     const startPos = s.expected;
@@ -179,13 +196,11 @@ async function suite(browser, mode) {
       off = await page.evaluate(() => window.__midnight.guard.rateWorks === false);
       if (off) break;
     }
-    s = await waitPlaying(page, 20000);
-    await page.waitForTimeout(6000);
-    s = await sample(page);
+    s = await waitSteady(page, TOL, 60000);
     const stored = await page.evaluate(() => localStorage.getItem('midnight.rateWorks'));
     check(mode, 'speed changes that make the TV jump are detected, turned off for good, and it recovers',
-      off && stored === 'no' && s.state === 'playing' && Math.abs(s.drift) < TOL,
-      `rateWorks off=${off} stored=${stored} drift=${s.drift.toFixed(3)}s`);
+      off && stored === 'no' && s.steady,
+      `rateWorks off=${off} stored=${stored} drift=${s.drift.toFixed(3)}s, steady after ${s.took.toFixed(0)}s`);
     await page.close();
   }
 }
