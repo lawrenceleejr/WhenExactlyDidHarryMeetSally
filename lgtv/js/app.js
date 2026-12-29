@@ -452,7 +452,7 @@
       rows.push(row('last seek', 'asked ' + C.formatTimecode(lastSeek.asked, 2) + ' \u2192 landed ' +
         C.formatTimecode(lastSeek.landed, 2) + ', held ' + Math.max(0, lastSeek.wait).toFixed(1) + ' s'));
     }
-    rows.push(row('speed nudges', guard.rateWorks === null ? 'untested' : guard.rateWorks ? 'work' : 'off (TV doesn\u2019t support them)'));
+    rows.push(row('speed nudges', guard.rateWorks === null ? 'untested' : guard.rateWorks ? 'on (they work here)' : 'off'));
     rows.push(row('re-syncs', guard.resyncs + '   start delay ' + Math.round(playLatencyMs) + ' ms'));
     rows.push(row('clock', clockLine()));
     rows.push(row('state', state));
