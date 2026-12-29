@@ -202,11 +202,11 @@ async function suite(browser, mode) {
       menuShown && /Anchor/.test(focused) && Math.abs(after - before - 0.1) < 1e-6 && menuHidden,
       `focused="${focused}" anchor ${before}→${after}`);
 
+    // Speed control works a 0.1 s change off gradually (inaudibly); give it time, but never a seek.
     seeks0 = (await sample(page)).seeks;
-    await page.waitForTimeout(4000);
-    s = await sample(page);
-    check(mode, 'anchor nudge handled without any seek', s.state === 'playing' && Math.abs(s.drift) < TOL && s.seeks - seeks0 === 0,
-      `drift=${s.drift.toFixed(3)}s, ${s.seeks - seeks0} seeks`);
+    s = await waitSteady(page, TOL, 30000);
+    check(mode, 'anchor nudge absorbed without any seek', s.steady && s.seeks - seeks0 === 0,
+      `drift=${s.drift.toFixed(3)}s after ${s.took.toFixed(0)}s, ${s.seeks - seeks0} seeks`);
 
     await page.keyboard.press('ArrowUp');   // status readout
     await page.waitForTimeout(300);
