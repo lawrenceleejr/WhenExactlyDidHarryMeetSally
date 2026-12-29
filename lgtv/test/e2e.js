@@ -47,7 +47,8 @@ const tvPlayer = ({ rateWorks, skew, kf = 10 }) => `(() => {
   const ct = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
   Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true,
     get() { return this.__reported != null ? this.__reported : ct.get.call(this); },
-    set(v) { this.__reported = v; ct.set.call(this, KF(v)); } });
+    set(v) { this.__reported = v; ct.set.call(this, KF(v));
+      const el = this; setTimeout(() => { if (!el.paused) el.__reported = null; }, 600); } });
   document.addEventListener('playing', e => { e.target.__reported = null; }, true);
   ${rateWorks ? '' : `Object.defineProperty(HTMLMediaElement.prototype, 'playbackRate', { configurable: true,
     get() { return 1; }, set(v) { if (v !== 1) ct.set.call(this, KF(ct.get.call(this))); } });`}
@@ -56,17 +57,20 @@ const tvPlayer = ({ rateWorks, skew, kf = 10 }) => `(() => {
     const el = this; return new Promise((res, rej) => setTimeout(() => play.call(el).then(res, rej), 200)); };
   ${skew ? `const realNow = Date.now, t0 = realNow(); Date.now = () => t0 + (realNow() - t0) * ${1 + skew};` : ''}
 })();`;
-// Like the real TV: the next seek made while paused is ignored (seeked still fires, position unchanged).
-// Installed first, so a TV emulation wraps it.
+// Like the real TV (bug report): the next seek made while paused is ignored — 'seeked' still fires,
+// and the position and the reported currentTime stay exactly where they were.
+// SAVE_NATIVE runs first; IGNORE_HOOK runs last, wrapping any TV emulation.
+const SAVE_NATIVE = `window.__nativeCT = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');`;
 const IGNORE_HOOK = `(() => {
-  const ct = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
-  Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true, get: ct.get,
+  const outer = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+  const nat = window.__nativeCT;
+  Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { configurable: true, get: outer.get,
     set(v) {
       if (window.__ignoreNextPausedSeek && this.paused) {
         window.__ignoreNextPausedSeek = false; window.__ignoredSeeks = (window.__ignoredSeeks || 0) + 1;
-        ct.set.call(this, ct.get.call(this)); return;
+        nat.set.call(this, nat.get.call(this)); return;      // fires seeking/seeked, moves nothing
       }
-      ct.set.call(this, v);
+      outer.set.call(this, v);
     } });
 })();`;
 const COUNT_SEEKS = `window.__seeks = 0; document.addEventListener('seeking', () => window.__seeks++, true);`;
@@ -121,9 +125,10 @@ async function suite(browser, mode) {
   const newPage = async (ua, seed, kf) => {
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 },
       userAgent: ua || (tv ? WEBOS_UA : undefined) });
-    await page.addInitScript(IGNORE_HOOK);
+    await page.addInitScript(SAVE_NATIVE);
     if (seed) await page.addInitScript(`try { localStorage.setItem('midnight.playLatencyMs', '${seed}'); } catch (e) {}`);
     if (tv) await page.addInitScript(tvPlayer({ rateWorks: !rateOff, skew: mode === 'tv-rate' ? 0.003 : 0, kf: kf || 10 }));
+    await page.addInitScript(IGNORE_HOOK);
     await page.addInitScript(COUNT_SEEKS);
     return page;
   };
@@ -257,8 +262,11 @@ async function suite(browser, mode) {
     const after = await page.evaluate(() => ({ gap: window.__midnight.keyGap(), ignored: window.__ignoredSeeks || 0,
       stored: parseFloat(localStorage.getItem('midnight.keyGap') || '0') }));
     const bound = tv ? 6 : 5;
+    // Desktop seeks exactly, so keyGap must not change at all. The TV emulations really do snap to 2 s
+    // keyframes, so they may learn up to that — but never the 30 s pause.
+    const gapOk = tv ? after.gap <= 2.05 : after.gap === gapBefore;
     check(mode, `30 s pause, resume with the first seek ignored: playing in sync within ~${bound} s, keyGap not polluted`,
-      back !== null && back <= bound && after.ignored === 1 && after.gap === gapBefore && after.gap <= 3 && after.stored <= 3,
+      back !== null && back <= bound && after.ignored === 1 && gapOk && after.stored <= 3,
       `back after ${back === null ? '—' : back.toFixed(1)} s, ignored seeks ${after.ignored}, keyGap ${gapBefore} → ${after.gap} (stored ${after.stored})`);
     await page.close();
   }

@@ -154,46 +154,53 @@
     var t = now();
     var target = C.loopPosition(schedule(t), t + lead * 1000, duration);
     if (duration - target < 2) target = 0;         // too close to the end: start the next repeat
-    var before = video.currentTime;                // where it was paused, to tell if the seek took
     setState('starting');
     startingSince = Date.now();
     showPicture(false);
+    var beforeSeek = 0, seekingWhilePlaying = false;
     var onSeeked = function () {
       video.removeEventListener('seeked', onSeeked);
       ourSeek = false;
       if (gen !== generation) return;
-      probe(gen, function (truePos) {
-        // The seek didn't take (some TVs ignore seeks while paused): the probe just played on from
-        // where it was paused. Don't learn anything from that — retry, seeking while playing.
-        var moved = C.loopDiff(truePos, before, duration);
-        var meant = C.loopDiff(target, before, duration);
-        if (moved > -0.3 && moved < 1.5 && meant > KEYGAP_MAX + 1.5) {
-          lastSeek = { asked: target, landed: truePos, wait: 0, failed: true };
-          seekFailures++;
-          if (!settings.seekWhilePlaying()) settings.setSeekWhilePlaying(true);
-          if (attempt < 2) syncStart(lead, attempt + 1);
-          else startPlayback(gen);       // give up gracefully: play from here
-          return;
-        }
-        var tn = now();
-        var ahead = C.loopDiff(truePos, C.loopPosition(schedule(tn), tn, duration), duration);
-        lastSeek = { asked: target, landed: truePos, wait: ahead };
-        var playIn = ahead * 1000 - playLatencyMs;
-        if (playIn < 30) {
-          // Really started behind the target (keyframe snapping): remember how far back, up to the cap,
-          // and aim further ahead this time.
-          var back = C.loopDiff(target, truePos, duration);
-          if (back > keyGap) { keyGap = Math.min(KEYGAP_MAX, back); settings.setKeyGap(keyGap); }
-          if (lead < MAX_LEAD) syncStart(Math.min(MAX_LEAD, Math.max(lead * 2, keyGap + 1.5) + Math.max(0, -ahead)), attempt);
-          else startPlayback(gen);       // can't land ahead; play and let the controller cope
-          return;
-        }
-        syncPlayAt = Date.now() + playIn;
-        setTimeout(function () { startPlayback(gen); }, playIn);
-      });
+      // Did the seek take? Some TVs ignore seeks while paused: currentTime then stays exactly where it
+      // was. (A seek that worked moves it — even on a TV that misreports where it landed.) Poll briefly,
+      // since currentTime can update a little after 'seeked'.
+      if (seekingWhilePlaying || Math.abs(C.loopDiff(target, beforeSeek, duration)) < 0.5) { probe(gen, landed); return; }
+      var t0 = Date.now();
+      var iv = setInterval(function () {
+        if (gen !== generation) { clearInterval(iv); return; }
+        if (Math.abs(video.currentTime - beforeSeek) > 0.05) { clearInterval(iv); probe(gen, landed); return; }
+        if (Date.now() - t0 < 1200) return;
+        clearInterval(iv);
+        // Ignored. Don't learn anything from it: retry, seeking while playing from now on.
+        lastSeek = { asked: target, landed: video.currentTime, wait: 0, failed: true };
+        seekFailures++;
+        if (!settings.seekWhilePlaying()) settings.setSeekWhilePlaying(true);
+        if (attempt < 2) syncStart(lead, attempt + 1);
+        else probe(gen, landed);         // out of retries: carry on from wherever it is
+      }, 40);
     };
+    function landed(truePos) {
+      var tn = now();
+      var ahead = C.loopDiff(truePos, C.loopPosition(schedule(tn), tn, duration), duration);
+      lastSeek = { asked: target, landed: truePos, wait: ahead };
+      var playIn = ahead * 1000 - playLatencyMs;
+      if (playIn < 30) {
+        // Really started behind the target (keyframe snapping): remember how far back, up to the cap,
+        // and aim further ahead this time.
+        var back = C.loopDiff(target, truePos, duration);
+        if (back > keyGap) { keyGap = Math.min(KEYGAP_MAX, back); settings.setKeyGap(keyGap); }
+        if (lead < MAX_LEAD) syncStart(Math.min(MAX_LEAD, Math.max(lead * 2, keyGap + 1.5) + Math.max(0, -ahead)), attempt);
+        else startPlayback(gen);       // can't land ahead; play and let the controller cope
+        return;
+      }
+      syncPlayAt = Date.now() + playIn;
+      setTimeout(function () { startPlayback(gen); }, playIn);
+    }
     function doSeek() {
       if (gen !== generation) return;
+      seekingWhilePlaying = !video.paused;
+      beforeSeek = video.currentTime;
       video.addEventListener('seeked', onSeeked);
       ourSeek = true;
       video.currentTime = target;
