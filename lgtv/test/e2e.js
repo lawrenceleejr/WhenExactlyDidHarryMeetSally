@@ -52,9 +52,15 @@ const tvPlayer = ({ rateWorks, skew, kf = 10 }) => `(() => {
   document.addEventListener('playing', e => { e.target.__reported = null; }, true);
   ${rateWorks ? '' : `Object.defineProperty(HTMLMediaElement.prototype, 'playbackRate', { configurable: true,
     get() { return 1; }, set(v) { if (v !== 1) ct.set.call(this, KF(ct.get.call(this))); } });`}
-  const play = HTMLMediaElement.prototype.play;
+  // play() starts 200 ms late — and, like a real browser, a pause() in the meantime cancels it.
+  const play = HTMLMediaElement.prototype.play, pause = HTMLMediaElement.prototype.pause;
   HTMLMediaElement.prototype.play = function () {
-    const el = this; return new Promise((res, rej) => setTimeout(() => play.call(el).then(res, rej), 200)); };
+    const el = this, token = el.__playToken = (el.__playToken || 0) + 1;
+    return new Promise((res, rej) => setTimeout(() => {
+      if (el.__playToken !== token) { const e = new Error('aborted by pause()'); e.name = 'AbortError'; rej(e); return; }
+      play.call(el).then(res, rej);
+    }, 200)); };
+  HTMLMediaElement.prototype.pause = function () { this.__playToken = (this.__playToken || 0) + 1; return pause.call(this); };
   ${skew ? `const realNow = Date.now, t0 = realNow(); Date.now = () => t0 + (realNow() - t0) * ${1 + skew};` : ''}
 })();`;
 // Like the real TV (bug report): the next seek made while paused is ignored — 'seeked' still fires,

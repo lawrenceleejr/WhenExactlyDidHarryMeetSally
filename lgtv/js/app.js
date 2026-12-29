@@ -181,6 +181,7 @@
       }, 40);
     };
     function landed(truePos) {
+      if (!video.paused) { video.pause(); truePos = video.currentTime; }   // make sure it holds still
       var tn = now();
       var ahead = C.loopDiff(truePos, C.loopPosition(schedule(tn), tn, duration), duration);
       lastSeek = { asked: target, landed: truePos, wait: ahead };
@@ -231,8 +232,10 @@
     var foreignSeek = false;
     var onSeeking = function () { if (!ourSeek) foreignSeek = true; };
     video.addEventListener('seeking', onSeeking);
-    var p = video.play();
-    if (p && p.catch) p.catch(function () {});
+    if (video.paused) {                  // (already playing when this TV seeks while playing)
+      var p = video.play();
+      if (p && p.catch) p.catch(function () {});
+    }
     var t0 = Date.now(), last = null, advanced = 0, phase = 'run', rateT0 = 0, prev = 0, wentBack = false;
     var iv = setInterval(function () {
       if (gen !== generation) { cleanup(); return; }
