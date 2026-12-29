@@ -16,3 +16,6 @@ lgtv/movie/*
 !lgtv/movie/.gitkeep
 dist/
 node_modules/
+
+__pycache__/
+*.pyc
