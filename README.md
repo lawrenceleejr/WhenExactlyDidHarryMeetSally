@@ -329,5 +329,9 @@ Installing it on an Apple TV still needs Apple signing.
 
 ## Backup with no app
 
-Open `web/sync.html` on your phone. It shows when to press play and, live,
-what the movie should read right now. After a pause, scrub to that number.
+Open the phone page, which is live on GitHub Pages:
+**<https://lawrenceleejr.github.io/WhenExactlyDidHarryMeetSally/>**
+
+It shows when to press play and, live, what the movie should read right now.
+After a pause, scrub to that number. The source is `web/sync.html`, and
+`.github/workflows/pages.yml` redeploys it whenever it changes on `main`.
