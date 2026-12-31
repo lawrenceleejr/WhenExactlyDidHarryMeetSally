@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Midnight Sync</title>
-<meta name="claude:search" content="A live phone page for timing a movie so a chosen scene lands exactly at midnight. It shows when to press play and, second by second, what timecode the movie should be at right now, with a thin timeline from start to the countdown. Enter the scene's timecode, the countdown time and the movie length. A New Year's Eve movie-sync calculator.">
+<meta name="claude:search" content="A live phone page for timing a movie so a chosen moment lands exactly at midnight. Enter the moment's timecode and the countdown time; it shows when to press play and what the movie should read right now, or, given the movie's length, where in the loop to be if it plays on repeat. A thin timeline marks your position and the countdown. A New Year's Eve movie-sync calculator.">
 <style>
   :root { --ink:#1b1b1b; --soft:#6b6b6b; --faint:#d4d4d4; --accent:#a0302a; --bg:#fffff8; }
   @media (prefers-color-scheme: dark) {
@@ -21,7 +21,7 @@
   table { border-collapse: collapse; margin: 1.25rem 0; font-variant-numeric: tabular-nums; }
   td { padding: 0.1rem 1.25rem 0.1rem 0; vertical-align: baseline; }
   td:first-child { color: var(--soft); }
-  td.num { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  td.num { font-family: ui-monospace, "SF Mono", Menlo, monospace; white-space: nowrap; }
   svg { width: 100%; height: auto; display: block; margin: 1rem 0 0.5rem; overflow: visible; }
   svg text { font: 12px ui-monospace, "SF Mono", Menlo, monospace; fill: var(--soft); }
   .controls { margin-top: 2rem; display: grid; grid-template-columns: max-content 1fr; gap: 0.6rem 1rem; align-items: baseline; }
@@ -29,33 +29,43 @@
           border: 0; border-bottom: 1px solid var(--faint); padding: 0.15rem 0; width: 9rem; }
   input:focus { outline: none; border-bottom-color: var(--ink); }
   .note { color: var(--soft); font-size: 0.85rem; margin-top: 2rem; }
+  .go { font: 500 clamp(1.35rem, 6.5vw, 2rem)/1.2 ui-monospace, "SF Mono", Menlo, monospace; color: var(--accent);
+        font-variant-numeric: tabular-nums; margin: 0.35rem 0 0.5rem; }
+  .go.now { font-weight: 700; }
+  .hint { grid-column: 1 / -1; margin: -0.3rem 0 0.4rem; color: var(--soft); font-size: 0.85rem; }
+  .opt { color: var(--soft); font-size: 0.85rem; }
+  .field { display: flex; flex-wrap: wrap; gap: 0.5rem 0.9rem; align-items: baseline; }
+  button { font: inherit; font-size: 0.85rem; color: var(--accent); background: none; border: 0; padding: 0.4rem 0;
+           min-height: 44px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .warn { color: var(--accent); }
 </style>
 </head>
 <body>
-<h1>When Harry Met Sally… / midnight sync</h1>
+<h1>Midnight sync</h1>
 
-<div class="label" id="stateLabel">the movie should read</div>
+<div class="label" id="stateLabel">scrub to</div>
 <div class="big" id="should">—</div>
+<div class="go" id="go"></div>
 <div class="label" id="sub"></div>
 
 <svg id="line" viewBox="0 0 600 54" role="img" aria-label="Timeline from movie start through the countdown to the end"></svg>
 
-<table>
-  <tr><td>press play at</td><td class="num" id="start">—</td></tr>
-  <tr><td>countdown at</td><td class="num" id="target">—</td></tr>
-  <tr><td>now</td><td class="num" id="now">—</td></tr>
-</table>
+<table id="facts"></table>
 
 <div class="controls">
-  <label for="anchor">anchor</label><input id="anchor" value="1:29:33" inputmode="decimal" autocomplete="off">
-  <label for="tod">countdown time</label><input id="tod" value="00:00:00" inputmode="decimal" autocomplete="off">
-  <label for="dur">movie length</label><input id="dur" value="1:35:33" inputmode="decimal" autocomplete="off">
+  <label for="anchor">anchor</label>
+  <div class="field"><input id="anchor" value="1:29:33" inputmode="decimal" autocomplete="off">
+    <button id="whms" type="button">When Harry Met Sally (1:29:33)</button></div>
+  <p class="hint">The timecode, in your copy of the movie, of the moment that should land on the countdown.</p>
+  <label for="tod">countdown at</label><input id="tod" value="00:00:00" inputmode="decimal" autocomplete="off">
+  <label for="dur">movie length <span class="opt">optional</span></label>
+  <input id="dur" value="" placeholder="e.g. 1:35:33" inputmode="decimal" autocomplete="off">
+  <p class="hint">Only if the movie plays on repeat: the page then tells you where in the loop you should be.</p>
 </div>
 
-<p class="note">Anchor = timecode in your copy where the crowd shouts “Happy New Year!”.
-After a pause, scrub the Apple TV to the big number above and press play.
-Settings are kept in the link (bookmark it) and on this device.</p>
+<p class="note">Scrub to the big number, wait for the countdown under it, and press play on zero.
+Times are h:mm:ss. Settings are kept on this device and in the link (bookmark it).</p>
 
 <script>
 (() => {
@@ -80,74 +90,125 @@ Settings are kept in the link (bookmark it) and on this device.</p>
   try { saved = JSON.parse(localStorage.getItem("midnight-sync") || "{}"); } catch (e) {}
   const hash = new URLSearchParams(location.hash.slice(1));
   for (const f of fields) {
-    const v = hash.get(f) ?? saved[f];
-    if (v) $(f).value = v;
+    const v = hash.has(f) ? hash.get(f) : saved[f];
+    if (v != null && (v !== "" || f === "dur")) $(f).value = v;
   }
   const persist = () => {
     const o = Object.fromEntries(fields.map(f => [f, $(f).value]));
     try { localStorage.setItem("midnight-sync", JSON.stringify(o)); } catch (e) {}
     try { history.replaceState(null, "", "#" + new URLSearchParams(o)); } catch (e) {}
   };
-  fields.forEach(f => $(f).addEventListener("input", persist));
+  fields.forEach(f => $(f).addEventListener("input", () => { persist(); tick(); }));
 
-  // Next occurrence of a time of day, keeping one that just passed while the movie is still running.
-  const targetFor = (now, tod, tail) => {
+  $("whms").addEventListener("click", () => { $("anchor").value = "1:29:33"; persist(); tick(); });
+
+  // The nearest occurrence of a time of day (within ±12 h), so the countdown stays put all evening.
+  const targetFor = (now, tod) => {
     const d = new Date(now); d.setHours(0, 0, 0, 0);
     const t = new Date(d.getTime() + tod * 1000);
-    if (now < t.getTime() + tail * 1000) return t;
-    t.setDate(t.getDate() + 1);
+    if (t - now > 43200000) t.setDate(t.getDate() - 1);
+    else if (now - t > 43200000) t.setDate(t.getDate() + 1);
     return t;
   };
 
   const svg = $("line");
-  const W = 600, L = 8, R = 592, Y = 26;
-  const draw = (dur, anchor, pos) => {
-    const x = v => L + (R - L) * Math.min(Math.max(v / dur, 0), 1);
+  const L = 8, R = 592, Y = 26;
+  // A thin timeline of the movie: where you are (dot) and the countdown moment (red tick).
+  const draw = (end, anchor, pos, endLabel) => {
+    const x = v => L + (R - L) * Math.min(Math.max(v / end, 0), 1);
     const ax = x(anchor), nx = x(pos);
-    const inside = pos >= 0 && pos <= dur;
+    const inside = pos >= 0 && pos <= end;
+    const right = ax > 520;
     svg.innerHTML = `
       <line x1="${L}" x2="${R}" y1="${Y}" y2="${Y}" stroke="var(--faint)" stroke-width="1"/>
       ${inside ? `<line x1="${L}" x2="${nx}" y1="${Y}" y2="${Y}" stroke="var(--ink)" stroke-width="1.5"/>` : ""}
       <line x1="${ax}" x2="${ax}" y1="${Y - 7}" y2="${Y + 7}" stroke="var(--accent)" stroke-width="1.5"/>
-      <text x="${ax}" y="${Y - 11}" text-anchor="end" style="fill:var(--accent)">countdown ${fmt(anchor)}</text>
+      <text x="${ax}" y="${Y - 11}" text-anchor="${right ? "end" : "middle"}" style="fill:var(--accent)">countdown ${fmt(anchor)}</text>
       ${inside ? `<circle cx="${nx}" cy="${Y}" r="3" fill="var(--ink)"/>` : ""}
       <text x="${L}" y="${Y + 20}">0:00</text>
-      <text x="${R}" y="${Y + 20}" text-anchor="end">${fmt(dur)}</text>`;
+      <text x="${R}" y="${Y + 20}" text-anchor="end">${endLabel}</text>`;
+  };
+
+  const facts = rows => { $("facts").innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td class="num">${v}</td></tr>`).join(""); };
+  const day = d => d.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+  // The scrub point: a fixed spot a little ahead (the next round 10 s at least 15 s away), so there's time
+  // to scrub there and wait. It stays put until its moment passes, then the next one is chosen.
+  const LEAD = 15, STEP = 10;
+  let scrub = null, scrubKey = "";
+
+  const show = (label, big, go, sub, now) => {
+    $("stateLabel").textContent = label;
+    $("should").textContent = big;
+    $("go").textContent = go;
+    $("go").classList.toggle("now", !!now);
+    $("sub").textContent = sub;
   };
 
   const tick = () => {
-    const anchor = parse($("anchor").value), tod = parse($("tod").value), dur = parse($("dur").value);
-    const ok = anchor != null && tod != null && tod < 86400 && dur != null && dur > anchor;
-    fields.forEach(f => $(f).classList.toggle("warn", parse($(f).value) == null));
+    const anchor = parse($("anchor").value), tod = parse($("tod").value);
+    const durText = $("dur").value.trim(), dur = durText ? parse(durText) : null;
+    $("anchor").classList.toggle("warn", anchor == null);
+    $("tod").classList.toggle("warn", tod == null || tod >= 86400);
+    $("dur").classList.toggle("warn", !!durText && (dur == null || anchor == null || dur <= anchor));
     const now = new Date();
-    $("now").textContent = clock(now);
-    if (!ok) { $("should").textContent = "—"; $("sub").textContent = "check the fields below"; return; }
-
-    const target = targetFor(now.getTime(), tod, dur - anchor);
-    const start = new Date(target.getTime() - anchor * 1000);
-    const pos = anchor - (target - now) / 1000;
-
-    $("start").textContent = clock(start);
-    $("target").textContent = target.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-
-    if (pos < 0) {
-      $("stateLabel").textContent = "press play in";
-      $("should").textContent = fmt(-pos);
-      $("sub").textContent = `at ${clock(start)}, from 0:00`;
-    } else if (pos > dur) {
-      $("stateLabel").textContent = "the movie is over";
-      $("should").textContent = "—";
-      $("sub").textContent = "";
-    } else {
-      $("stateLabel").textContent = "the movie should read";
-      $("should").textContent = fmt(pos);
-      const left = (target - now) / 1000;
-      $("sub").textContent = left >= 0 ? `countdown in ${fmt(left)}` : `countdown was ${fmt(-left)} ago`;
+    if (anchor == null || tod == null || tod >= 86400 || (durText && (dur == null || dur <= anchor))) {
+      show("scrub to", "—", "", durText && dur != null && anchor != null && dur <= anchor
+        ? "the anchor has to be inside the movie length" : "check the fields below");
+      facts([["now", clock(now)]]); svg.innerHTML = "";
+      scrub = null;
+      return;
     }
-    draw(dur, anchor, pos);
+
+    const target = targetFor(now.getTime(), tod);
+    const left = (target - now) / 1000;
+    const countdownLine = left >= 0 ? `countdown in ${fmt(left)}` : `countdown was ${fmt(-left)} ago`;
+    const linear = anchor - left;                  // seconds into the movie if started once and left alone
+    const pos = dur == null ? linear : ((linear % dur) + dur) % dur;
+
+    const key = [anchor, tod, dur].join("|");
+    if (key !== scrubKey) { scrub = null; scrubKey = key; }
+
+    if (dur == null && linear < -LEAD) {
+      // Played once and it hasn't started yet: wait at 0:00.
+      const start = new Date(target.getTime() - anchor * 1000);
+      show("scrub to", "0:00", `then press play in ${fmt(-linear)}`, `at ${clock(start)} · ${countdownLine}`);
+      facts([["press play at", clock(start)], ["countdown at", day(target)], ["now", clock(now)]]);
+      draw(anchor * 1.12, anchor, linear, "…");
+      scrub = null;
+      return;
+    }
+
+    // How far ahead (s) the scrub point is; on repeat, the short way round the loop.
+    const ahead = p => { let d = p - pos; if (dur != null) { d = ((d % dur) + dur) % dur; if (d > dur - 1) d -= dur; } return d; };
+    if (scrub === null || ahead(scrub) < -0.8 || ahead(scrub) > LEAD + STEP + 1) {
+      let p = Math.max(0, Math.ceil((pos + LEAD) / STEP) * STEP);
+      if (dur != null && p >= dur) p = 0;                    // next repeat
+      scrub = p;
+    }
+    const rem = ahead(scrub);
+    const go = rem > 0.05 ? `then press play in ${rem < 5 ? rem.toFixed(1) : Math.ceil(rem)} s` : "press play now";
+    show(dur == null ? "scrub to" : "scrub to (on repeat)", fmt(scrub), go,
+         `right now it should be at ${fmt(Math.max(0, pos))} · ${countdownLine}`, rem <= 0.05);
+
+    if (dur == null) {
+      const start = new Date(target.getTime() - anchor * 1000);
+      facts([["started at", clock(start)], ["countdown at", day(target)], ["now", clock(now)]]);
+      draw(Math.max(anchor, linear) * 1.12 || 1, anchor, linear, "…");
+      return;
+    }
+    const thisStart = new Date(now.getTime() - pos * 1000);
+    facts([
+      ["this repeat started", clock(thisStart)],
+      ["next repeat starts", clock(new Date(thisStart.getTime() + dur * 1000))],
+      ["the repeat with the countdown starts", clock(new Date(target.getTime() - anchor * 1000))],
+      ["countdown at", day(target)],
+      ["now", clock(now)]
+    ]);
+    draw(dur, anchor, pos, fmt(dur));
   };
   tick();
-  setInterval(tick, 200);
+  setInterval(tick, 100);
 })();
 </script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
