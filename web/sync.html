@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Midnight Sync</title>
+<meta name="claude:search" content="A live phone page for timing a movie so a chosen scene lands exactly at midnight. It shows when to press play and, second by second, what timecode the movie should be at right now, with a thin timeline from start to the countdown. Enter the scene's timecode, the countdown time and the movie length. A New Year's Eve movie-sync calculator.">
 <style>
   :root { --ink:#1b1b1b; --soft:#6b6b6b; --faint:#d4d4d4; --accent:#a0302a; --bg:#fffff8; }
   @media (prefers-color-scheme: dark) {
@@ -47,9 +48,9 @@
 </table>
 
 <div class="controls">
-  <label for="anchor">anchor</label><input id="anchor" value="1:26:00.00" inputmode="decimal" autocomplete="off">
+  <label for="anchor">anchor</label><input id="anchor" value="1:29:33" inputmode="decimal" autocomplete="off">
   <label for="tod">countdown time</label><input id="tod" value="00:00:00" inputmode="decimal" autocomplete="off">
-  <label for="dur">movie length</label><input id="dur" value="1:35:41" inputmode="decimal" autocomplete="off">
+  <label for="dur">movie length</label><input id="dur" value="1:35:33" inputmode="decimal" autocomplete="off">
 </div>
 
 <p class="note">Anchor = timecode in your copy where the crowd shouts “Happy New Year!”.
@@ -85,7 +86,7 @@ Settings are kept in the link (bookmark it) and on this device.</p>
   const persist = () => {
     const o = Object.fromEntries(fields.map(f => [f, $(f).value]));
     try { localStorage.setItem("midnight-sync", JSON.stringify(o)); } catch (e) {}
-    history.replaceState(null, "", "#" + new URLSearchParams(o));
+    try { history.replaceState(null, "", "#" + new URLSearchParams(o)); } catch (e) {}
   };
   fields.forEach(f => $(f).addEventListener("input", persist));
 
@@ -149,5 +150,6 @@ Settings are kept in the link (bookmark it) and on this device.</p>
   setInterval(tick, 200);
 })();
 </script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>
