@@ -3,6 +3,19 @@
 Play *When Harry Met Sally…* so that the crowd's countdown shout, "Happy New
 Year!", lands exactly at **00:00:00**.
 
+> **Simplest option, with nothing to install on the TV:** open
+> **<https://lawrenceleejr.github.io/WhenExactlyDidHarryMeetSally/>** on your
+> phone.
+>
+> It works with any TV and any copy of the movie: a streaming purchase, a
+> disc, or a file.
+> 1. The page says when to press play. Press play at that moment.
+> 2. If you pause, scrub to the timecode it shows ("the movie should read
+>    1:02:13") and press play again.
+>
+> It's accurate to about a second, depending on how quickly you press. The
+> LG app below does it automatically, to a fraction of a second.
+
 The movie plays **on repeat** all evening. The repeat that happens to be
 playing at midnight hits the shout exactly. Pausing doesn't break it:
 pressing play again jumps ahead to where the movie should be, like pausing
